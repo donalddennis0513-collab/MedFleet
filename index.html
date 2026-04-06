@@ -1,0 +1,2284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>MedFleet Commander</title>
+  <!-- Tailwind CSS -->
+  <script>window.tailwind={corePlugins:{preflight:true}}</script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React 18 -->
+  <script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css"/>
+  <!-- Leaflet JS -->
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Syne:wght@700;800&display=swap" rel="stylesheet"/>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: #0f172a; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    select option { background: #1e293b; color: #e2e8f0; }
+    input[type=time]::-webkit-calendar-picker-indicator { filter: invert(0.5); }
+    /* Leaflet dark overrides */
+    .leaflet-container { background: #0f172a !important; }
+    .leaflet-tile { filter: brightness(.65) saturate(.5) hue-rotate(195deg); }
+    .leaflet-control-zoom a { background: #1e293b; color: #94a3b8; border-color: #334155; }
+    .leaflet-control-zoom a:hover { background: #334155; }
+    .leaflet-popup-content-wrapper { background: #1e293b; border: 1px solid #334155; border-radius: 10px; box-shadow: 0 8px 32px rgba(0,0,0,.7); }
+    .leaflet-popup-content { color: #e2e8f0; font-size: 12px; margin: 10px 14px; }
+    .leaflet-popup-tip { background: #1e293b; }
+    .leaflet-popup-close-button { color: #64748b !important; }
+    @media print {
+      .no-print { display: none !important; }
+      #screenshot-root { position: static !important; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Loading screen -->
+  <div id="loading" style="position:fixed;inset:0;background:#0f172a;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:9999;font-family:'Courier New',monospace;">
+    <div style="width:48px;height:48px;border:3px solid #7c3aed;border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;margin-bottom:20px;"></div>
+    <div style="color:#7c3aed;font-size:18px;font-weight:bold;letter-spacing:-0.02em;">MedFleet Commander</div>
+    <div style="color:#475569;font-size:12px;margin-top:8px;">Loading application…</div>
+    <style>@keyframes spin{to{transform:rotate(360deg)}}</style>
+  </div>
+  <!-- Error screen -->
+  <div id="load-error" style="position:fixed;inset:0;background:#0f172a;display:none;flex-direction:column;align-items:center;justify-content:center;z-index:9999;font-family:'Courier New',monospace;padding:32px;text-align:center;">
+    <div style="font-size:32px;margin-bottom:16px;">⚠️</div>
+    <div style="color:#ef4444;font-size:16px;font-weight:bold;margin-bottom:8px;">Failed to load MedFleet</div>
+    <div id="err-msg" style="color:#94a3b8;font-size:12px;max-width:400px;word-break:break-word;"></div>
+    <div style="color:#475569;font-size:11px;margin-top:16px;">Try refreshing the page. Requires internet connection for first load.</div>
+  </div>
+  <div id="root"></div>
+
+  <script id="app-source" type="text/plain">
+    // Make React hooks available globally (Babel standalone + UMD React)
+    const { useState, useEffect, useRef, useCallback } = React;
+
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CONSTANTS
+// ═══════════════════════════════════════════════════════════════════════════════
+const DOT_HOS = {
+  maxDrivingPerDay:11, maxOnDutyPerDay:14,
+  breakTrigger:8, minOffDuty:10, maxWeeklyDriving:60,
+  warnDriving:9, warnWeekly:50,
+};
+const UNIT_COLORS=["#7c3aed","#0891b2","#059669","#d97706","#dc2626","#db2777","#6366f1","#0d9488","#b45309","#be185d","#1d4ed8","#047857"];
+const DAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+const SHORT_DAYS=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const UNIT_TYPES=["Mobile MRI","Mobile CT","Mobile PET","Mobile Mammography","Mobile X-Ray","Mobile Ultrasound"];
+const TRAINING_TYPES=["DOT HOS Refresher","CDL Renewal","HIPAA Compliance","Equipment Operation","Safety Protocol","New Hire Orientation","Defensive Driving","Hazmat"];
+const MAINT_TYPES=["Pre-Trip Inspection","Oil Change","Tire Rotation","Brake Check","Generator Service","Imaging Equipment PM","Fluid Check","Annual DOT Inspection"];
+const LS_KEY = "medfleet_v7_data";
+const DR_COLORS=["#7c3aed","#0891b2","#059669","#d97706","#dc2626","#db2777","#6366f1","#0d9488","#b45309","#be185d","#1d4ed8","#047857","#7e22ce","#0e7490","#b91c1c","#a16207"];
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DEFAULT DATA
+// ═══════════════════════════════════════════════════════════════════════════════
+const DEFAULT_UNITS=[
+  {id:"U1", name:"Unit 1",  type:"Mobile MRI",        lat:40.712,lng:-74.006, status:"available",homeBase:"New York, NY",    currentCity:"New York, NY"},
+  {id:"U2", name:"Unit 2",  type:"Mobile CT",          lat:34.052,lng:-118.243,status:"available",homeBase:"Los Angeles, CA", currentCity:"Los Angeles, CA"},
+  {id:"U3", name:"Unit 3",  type:"Mobile PET",         lat:41.878,lng:-87.630, status:"available",homeBase:"Chicago, IL",     currentCity:"Chicago, IL"},
+  {id:"U4", name:"Unit 4",  type:"Mobile Mammography", lat:29.760,lng:-95.370, status:"available",homeBase:"Houston, TX",     currentCity:"Houston, TX"},
+  {id:"U5", name:"Unit 5",  type:"Mobile X-Ray",       lat:33.749,lng:-84.388, status:"available",homeBase:"Atlanta, GA",     currentCity:"Atlanta, GA"},
+  {id:"U6", name:"Unit 6",  type:"Mobile Ultrasound",  lat:47.606,lng:-122.332,status:"available",homeBase:"Seattle, WA",     currentCity:"Seattle, WA"},
+  {id:"U7", name:"Unit 7",  type:"Mobile MRI",         lat:39.952,lng:-75.165, status:"available",homeBase:"Philadelphia, PA",currentCity:"Philadelphia, PA"},
+  {id:"U8", name:"Unit 8",  type:"Mobile CT",          lat:42.360,lng:-71.059, status:"available",homeBase:"Boston, MA",      currentCity:"Boston, MA"},
+  {id:"U9", name:"Unit 9",  type:"Mobile PET",         lat:32.776,lng:-96.797, status:"available",homeBase:"Dallas, TX",      currentCity:"Dallas, TX"},
+  {id:"U10",name:"Unit 10", type:"Mobile Mammography", lat:33.448,lng:-112.074,status:"available",homeBase:"Phoenix, AZ",     currentCity:"Phoenix, AZ"},
+  {id:"U11",name:"Unit 11", type:"Mobile X-Ray",       lat:39.739,lng:-104.984,status:"available",homeBase:"Denver, CO",      currentCity:"Denver, CO"},
+  {id:"U12",name:"Unit 12", type:"Mobile Ultrasound",  lat:35.227,lng:-80.843, status:"available",homeBase:"Charlotte, NC",   currentCity:"Charlotte, NC"},
+];
+const DEFAULT_CLINICS=[
+  {id:"C1",name:"Clinic 1",lat:33.920,lng:-84.360,address:"",hoursOpen:"07:00",hoursClose:"18:00",serviceTime:3},
+  {id:"C2",name:"Clinic 2",lat:33.748,lng:-84.090,address:"",hoursOpen:"08:00",hoursClose:"17:00",serviceTime:4},
+];
+
+function makeDriver(id,name,role,cdl,phone,color,homeLat,homeLng,homeCity){
+  return {id,name,role,cdl,phone,color,status:"available",
+    weeklyDriving:0,weeklyOnDuty:0,todayDriving:0,todayOnDuty:0,todayMA:0,
+    timeCards:{},trainingLog:[],maintenanceLog:[],notes:"",
+    homeLat:homeLat||39.5,homeLng:homeLng||-98.35,homeCity:homeCity||"",
+    currentLat:homeLat||39.5,currentLng:homeLng||-98.35,currentCity:homeCity||"",
+    lastAssignmentId:null,
+    // Deployment schedule: array of 7 DAY_TYPE strings (Mon-Sun), null = not set
+    deploymentSchedule:null,
+    deploymentFlyOutDay:0,   // 0=Mon…6=Sun
+    deploymentWorkDays:5,    // 5–8
+    deploymentTravelMode:"fly",
+    assignedUnitId:null};
+}
+const DEFAULT_DRIVERS=[
+  makeDriver("D1","Driver 1","regular","CDL-A","",DR_COLORS[0],40.712,-74.006,"New York, NY"),
+  makeDriver("D2","Driver 2","regular","CDL-A","",DR_COLORS[1],34.052,-118.243,"Los Angeles, CA"),
+  makeDriver("D3","Driver 3","regular","CDL-A","",DR_COLORS[2],41.878,-87.630,"Chicago, IL"),
+  makeDriver("D4","Driver 4","regular","CDL-B","",DR_COLORS[3],29.760,-95.370,"Houston, TX"),
+  makeDriver("D5","Driver 5","regular","CDL-A","",DR_COLORS[4],33.749,-84.388,"Atlanta, GA"),
+  makeDriver("D6","Driver 6","regular","CDL-A","",DR_COLORS[5],47.606,-122.332,"Seattle, WA"),
+  makeDriver("D7","Driver 7","regular","CDL-B","",DR_COLORS[6],39.952,-75.165,"Philadelphia, PA"),
+  makeDriver("D8","Driver 8","regular","CDL-A","",DR_COLORS[7],42.360,-71.059,"Boston, MA"),
+  makeDriver("D9","Driver 9","regular","CDL-A","",DR_COLORS[8],32.776,-96.797,"Dallas, TX"),
+  makeDriver("D10","Driver 10","regular","CDL-A","",DR_COLORS[9],33.448,-112.074,"Phoenix, AZ"),
+  makeDriver("D11","Driver 11","regular","CDL-B","",DR_COLORS[10],39.739,-104.984,"Denver, CO"),
+  makeDriver("D12","Driver 12","regular","CDL-A","",DR_COLORS[11],35.227,-80.843,"Charlotte, NC"),
+  makeDriver("D13","Driver 13","regular","CDL-A","",DR_COLORS[12],36.174,-86.767,"Nashville, TN"),
+  makeDriver("D14","Driver 14","regular","CDL-A","",DR_COLORS[13],38.627,-90.199,"St. Louis, MO"),
+  makeDriver("SR1","Senior Floater 1","senior","CDL-A","",DR_COLORS[14],39.099,-94.578,"Kansas City, MO"),
+  makeDriver("SR2","Senior Floater 2","senior","CDL-A","",DR_COLORS[15],30.332,-81.655,"Jacksonville, FL"),
+];
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PERSISTENCE
+// ═══════════════════════════════════════════════════════════════════════════════
+function loadState(){
+  try{
+    const raw=localStorage.getItem(LS_KEY);
+    if(!raw) return null;
+    return JSON.parse(raw);
+  }catch(e){return null;}
+}
+function saveState(state){
+  try{ localStorage.setItem(LS_KEY,JSON.stringify(state)); }catch(e){}
+}
+function exportJSON(state){
+  const blob=new Blob([JSON.stringify(state,null,2)],{type:"application/json"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url; a.download=`medfleet_backup_${new Date().toISOString().slice(0,10)}.json`; a.click();
+  URL.revokeObjectURL(url);
+}
+function importJSON(file,cb){
+  const r=new FileReader();
+  r.onload=e=>{ try{ cb(JSON.parse(e.target.result)); }catch(err){ alert("Invalid backup file."); } };
+  r.readAsText(file);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// UTILITIES
+// ═══════════════════════════════════════════════════════════════════════════════
+const hkm=(a,b,c,d)=>{const R=6371,dL=(c-a)*Math.PI/180,dG=(d-b)*Math.PI/180,x=Math.sin(dL/2)**2+Math.cos(a*Math.PI/180)*Math.cos(c*Math.PI/180)*Math.sin(dG/2)**2;return R*2*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));};
+const mi=km=>km*0.621371;
+const fh=h=>h===Math.floor(h)?`${h}h`:`${h.toFixed(1)}h`;
+
+function hos(d){
+  const dL=DOT_HOS.maxDrivingPerDay-(d.todayDriving||0);
+  const oL=DOT_HOS.maxOnDutyPerDay-(d.todayOnDuty||0);
+  const wL=DOT_HOS.maxWeeklyDriving-(d.weeklyDriving||0);
+  const ok=dL>0&&oL>0&&wL>0;
+  const warn=(d.todayDriving||0)>=DOT_HOS.warnDriving||(d.weeklyDriving||0)>=DOT_HOS.warnWeekly;
+  return{ok,warn,drivingLeft:Math.max(0,Math.min(dL,oL,wL)),weeklyLeft:Math.max(0,wL),
+    reason:!ok?(wL<=0?"Weekly 60h limit":dL<=0?"11h daily limit":"14h on-duty window"):null};
+}
+function isPTO(driver,pto,day){
+  return (pto[driver.id]||[]).some(p=>p.days.includes(day)&&p.status==="approved");
+}
+function hosAlerts(drivers){
+  return drivers.flatMap(d=>{
+    const h=hos(d),dr=d.todayDriving||0,wk=d.weeklyDriving||0;
+    if(!h.ok) return[{id:`lim-${d.id}`,level:"critical",title:`HOS Limit — ${d.name}`,msg:`${h.reason}. Must go off-duty ${DOT_HOS.minOffDuty}h.`,d}];
+    if(dr>=DOT_HOS.warnDriving) return[{id:`wd-${d.id}-${Math.floor(dr)}`,level:"warning",title:`HOS Warning — ${d.name}`,msg:`${fh(dr)} driving, ${fh(h.drivingLeft)} left.`,d}];
+    if(wk>=DOT_HOS.warnWeekly) return[{id:`ww-${d.id}-${Math.floor(wk)}`,level:"warning",title:`Weekly HOS — ${d.name}`,msg:`${wk}h cycle, ${fh(h.weeklyLeft)} left.`,d}];
+    return[];
+  });
+}
+// ═══════════════════════════════════════════════════════════════════════════════
+// V5 ADDITIONS: NATIONAL FLEET — DRIVER LOCATION + UNIT MATCHER
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// National unit defaults — 12 units spread across continental US
+const DEFAULT_UNITS_V5 = [
+  {id:"U1", name:"Unit 1",  type:"Mobile MRI",         lat:40.712, lng:-74.006, status:"available", homeBase:"New York, NY",        currentCity:"New York, NY"},
+  {id:"U2", name:"Unit 2",  type:"Mobile CT",           lat:34.052, lng:-118.243,status:"available", homeBase:"Los Angeles, CA",     currentCity:"Los Angeles, CA"},
+  {id:"U3", name:"Unit 3",  type:"Mobile PET",          lat:41.878, lng:-87.630, status:"available", homeBase:"Chicago, IL",         currentCity:"Chicago, IL"},
+  {id:"U4", name:"Unit 4",  type:"Mobile Mammography",  lat:29.760, lng:-95.370, status:"available", homeBase:"Houston, TX",         currentCity:"Houston, TX"},
+  {id:"U5", name:"Unit 5",  type:"Mobile X-Ray",        lat:33.749, lng:-84.388, status:"available", homeBase:"Atlanta, GA",         currentCity:"Atlanta, GA"},
+  {id:"U6", name:"Unit 6",  type:"Mobile Ultrasound",   lat:47.606, lng:-122.332,status:"available", homeBase:"Seattle, WA",         currentCity:"Seattle, WA"},
+  {id:"U7", name:"Unit 7",  type:"Mobile MRI",          lat:39.952, lng:-75.165, status:"available", homeBase:"Philadelphia, PA",    currentCity:"Philadelphia, PA"},
+  {id:"U8", name:"Unit 8",  type:"Mobile CT",           lat:42.360, lng:-71.059, status:"available", homeBase:"Boston, MA",          currentCity:"Boston, MA"},
+  {id:"U9", name:"Unit 9",  type:"Mobile PET",          lat:32.776, lng:-96.797, status:"available", homeBase:"Dallas, TX",          currentCity:"Dallas, TX"},
+  {id:"U10",name:"Unit 10", type:"Mobile Mammography",  lat:33.448, lng:-112.074,status:"available", homeBase:"Phoenix, AZ",         currentCity:"Phoenix, AZ"},
+  {id:"U11",name:"Unit 11", type:"Mobile X-Ray",        lat:39.739, lng:-104.984,status:"available", homeBase:"Denver, CO",          currentCity:"Denver, CO"},
+  {id:"U12",name:"Unit 12", type:"Mobile Ultrasound",   lat:35.227, lng:-80.843, status:"available", homeBase:"Charlotte, NC",       currentCity:"Charlotte, NC"},
+];
+
+// Drivers now carry currentLat/currentLng (last assignment location) + homeCity
+function makeDriverV5(id,name,role,cdl,phone,color,homeLat,homeLng,homeCity){
+  return {id,name,role,cdl,phone,color,status:"available",
+    weeklyDriving:0,weeklyOnDuty:0,todayDriving:0,todayOnDuty:0,todayMA:0,
+    timeCards:{},trainingLog:[],maintenanceLog:[],notes:"",
+    homeLat:homeLat||39.5, homeLng:homeLng||-98.35, homeCity:homeCity||"",
+    currentLat:homeLat||39.5, currentLng:homeLng||-98.35, currentCity:homeCity||"",
+    lastAssignmentId:null};
+}
+
+// Travel mode: drive <400mi, fly >=400mi
+const DRIVE_THRESHOLD_MI = 400;
+const AVG_DRIVE_MPH = 55; // conservative for CDL vehicles
+const FLY_HOURS_FIXED = 4; // avg door-to-door flight time
+const PERDIEM_DAILY = 95; // standard federal per diem
+const MILEAGE_RATE = 0.67; // IRS 2024 rate
+
+function travelMode(miles) {
+  return miles >= DRIVE_THRESHOLD_MI ? "fly" : "drive";
+}
+function travelTime(miles) {
+  if (miles < 1) return 0;
+  if (travelMode(miles) === "fly") return FLY_HOURS_FIXED;
+  return miles / AVG_DRIVE_MPH;
+}
+function travelCost(miles) {
+  if (travelMode(miles) === "fly") return Math.round(miles * 0.11 + 180); // rough airfare estimate
+  return Math.round(miles * MILEAGE_RATE);
+}
+function travelHOSImpact(miles) {
+  // Flying doesn't count toward 11h driving, but counts as on-duty time
+  if (travelMode(miles) === "fly") return { driving: 0, onDuty: FLY_HOURS_FIXED };
+  return { driving: Math.min(miles / AVG_DRIVE_MPH, 11), onDuty: Math.min(miles / AVG_DRIVE_MPH, 14) };
+}
+
+// Score a driver for a given unit (lower = better)
+function scoreDriverForUnit(driver, unit, pto, weekDayIndex) {
+  if (!hos(driver).ok) return { score: Infinity, reason: "HOS limit reached" };
+  if (isPTO(driver, pto, weekDayIndex)) return { score: Infinity, reason: "On PTO" };
+  const miles = mi(hkm(driver.currentLat, driver.currentLng, unit.lat, unit.lng));
+  const hosImpact = travelHOSImpact(miles);
+  const hosAfter = {
+    ...driver,
+    todayDriving: (driver.todayDriving||0) + hosImpact.driving,
+    todayOnDuty: (driver.todayOnDuty||0) + hosImpact.onDuty,
+  };
+  if (!hos(hosAfter).ok) return { score: Infinity, reason: `Insufficient HOS after ${Math.round(miles)}mi travel` };
+  const mode = travelMode(miles);
+  const score = miles + (mode === "fly" ? 500 : 0); // penalize flights slightly
+  return {
+    score, miles: Math.round(miles), mode,
+    travelHrs: travelTime(miles).toFixed(1),
+    cost: travelCost(miles),
+    hosImpact,
+    drivingLeftAfter: Math.max(0, hos(driver).drivingLeft - hosImpact.driving),
+    reason: null,
+  };
+}
+
+// Rank all available drivers for a unit
+function rankDriversForUnit(drivers, unit, pto, weekDayIndex) {
+  return drivers
+    .map(d => ({ driver: d, ...scoreDriverForUnit(d, unit, pto, weekDayIndex) }))
+    .sort((a, b) => a.score - b.score);
+}
+
+// AI optimize with driver locations
+async function aiOptimizeV5({units, clinics, drivers, pto, weekLabel}) {
+  const driverPositions = drivers.map(d => ({
+    id: d.id, name: d.name, cdl: d.cdl, role: d.role,
+    currentCity: d.currentCity||d.homeCity||"Unknown",
+    currentLat: d.currentLat, currentLng: d.currentLng,
+    weeklyDriving: d.weeklyDriving||0, todayDriving: d.todayDriving||0,
+    hosOk: hos(d).ok, drivingLeft: hos(d).drivingLeft,
+  }));
+
+  // Pre-compute distances for AI context
+  const distMatrix = units.map(u => ({
+    unitId: u.id, unitName: u.name, unitCity: u.currentCity||u.homeBase,
+    driverDistances: driverPositions.map(d => ({
+      driverId: d.id,
+      miles: Math.round(mi(hkm(d.currentLat, d.currentLng, u.lat, u.lng))),
+      mode: travelMode(mi(hkm(d.currentLat, d.currentLng, u.lat, u.lng))),
+    })).sort((a,b) => a.miles - b.miles).slice(0, 5),
+  }));
+
+  const ptoSummary = drivers.flatMap(d =>
+    (pto[d.id]||[]).filter(r=>r.status==="approved")
+      .flatMap(r=>r.days.map(day=>({driverId:d.id,driverName:d.name,day:DAYS[day]})))
+  );
+
+  const prompt = `You are a national medical mobile fleet optimizer. Drivers start from their CURRENT LOCATION (carry-forward from last assignment). Assign the best available driver to each unit for the coming week. Return ONLY valid JSON.
+
+WEEK: ${weekLabel||"Upcoming week"}
+
+UNITS (12, national):
+${JSON.stringify(units.map(u=>({id:u.id,name:u.name,type:u.type,city:u.currentCity||u.homeBase,lat:u.lat,lng:u.lng,status:u.status})))}
+
+DRIVER CURRENT POSITIONS (carry-forward from last assignment):
+${JSON.stringify(driverPositions)}
+
+DISTANCE MATRIX (top 5 closest drivers per unit):
+${JSON.stringify(distMatrix)}
+
+PTO/UNAVAILABLE:
+${JSON.stringify(ptoSummary)}
+
+RULES:
+- Driver location = currentLat/currentLng (NOT their home — they start from last assignment)
+- Drive if <${DRIVE_THRESHOLD_MI}mi, fly if >=${DRIVE_THRESHOLD_MI}mi
+- FMCSA 49 CFR 395.1(g)(1): Flying as passenger = FULLY OFF-DUTY. Zero driving hours, zero on-duty hours consumed. Travel day does not count toward 60h/7-day cycle at all.
+- Driving to unit DOES count toward daily/weekly HOS (normal rules apply for drive mode)
+- Deployment pattern: fly/drive out (off-duty or HOS day) → 5-8 work days → fly/drive home (off-duty or HOS day)
+- 10h off-duty before first work shift is automatically satisfied since fly-out day is entirely off-duty
+- Do NOT schedule any work duties on travel days
+- 60h weekly driving limit, 11h daily, 14h on-duty window
+- Senior floaters (role=senior) are flexible — use them to fill gaps
+- Prioritize: 1) proximity, 2) HOS hours remaining, 3) spread workload
+
+Return JSON:
+{
+  "assignments": [
+    {
+      "unitId": "",
+      "driverId": "",
+      "day": 0,
+      "travelMiles": 0,
+      "travelMode": "drive|fly",
+      "flyOutDayIndex": 0,
+      "workDays": 5,
+      "deploymentDayTypes": ["fly_out","work","work","work","work","work","fly_home"],
+      "estimatedTravelHours": 0,
+      "estimatedCost": 0,
+      "hosImpactDriving": 0,
+      "notes": ""
+    }
+  ],
+  "summary": "",
+  "warnings": [],
+  "totalTravelMiles": 0,
+  "totalEstCost": 0,
+  "unassignedUnits": []
+}`;
+
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({
+      model:"claude-sonnet-4-20250514", max_tokens:4000,
+      system:"National fleet optimizer. JSON only. No markdown.",
+      messages:[{role:"user",content:prompt}]
+    })
+  });
+  const data = await r.json();
+  const text = (data.content?.map(b=>b.text||"").join("")||"").replace(/```json|```/g,"").trim();
+  return JSON.parse(text);
+}
+
+
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// FMCSA 49 CFR 395.1(g)(1) + 49 CFR 395.3 — FULL HOS ENFORCEMENT
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+//  RULES ENFORCED:
+//  1. Travel day (fly): fully off-duty — 0h driving, 0h on-duty, not in 60h cycle
+//  2. 10h consecutive off-duty required between ANY two shifts (395.3(a)(1))
+//  3. 14h on-duty window per shift — cannot drive after 14h on-duty (395.3(a)(2))
+//  4. 11h driving limit within the 14h window (395.3(a)(3))
+//  5. 30-min break required after 8h cumulative driving (395.3(a)(3)(ii))
+//  6. 60h/7-day cycle — travel days excluded (395.3(b))
+//  7. Drive trips (<400mi): travel counts as driving HOS, not passenger rule
+//
+//  SHIFT TIMELINE LOGIC:
+//  - Each work day: clock-in time + hours worked = clock-out time
+//  - Next shift cannot start until clock-out + 10h
+//  - If clock-out + 10h pushes past a reasonable start (e.g., before 5am), warn
+
+// Day types
+const DAY_TYPE = {
+  WORK:"work", FLY_OUT:"fly_out", FLY_HOME:"fly_home",
+  DRIVE_OUT:"drive_out", DRIVE_HOME:"drive_home", OFF:"off", PTO:"pto",
+};
+const DAY_TYPE_LABEL = {
+  work:"Work Day", fly_out:"✈ Fly Out (Off-Duty)", fly_home:"✈ Fly Home (Off-Duty)",
+  drive_out:"🚗 Drive Out (HOS)", drive_home:"🚗 Drive Home (HOS)",
+  off:"Day Off", pto:"PTO / Leave",
+};
+const DAY_TYPE_COLOR = {
+  work:      {bg:"#7c3aed22",border:"#7c3aed66",text:"#a78bfa"},
+  fly_out:   {bg:"#0c1a2e",  border:"#1e3a5f",  text:"#3b82f6"},
+  fly_home:  {bg:"#0c1a2e",  border:"#1e3a5f",  text:"#3b82f6"},
+  drive_out: {bg:"#05966922",border:"#059669aa",text:"#6ee7b7"},
+  drive_home:{bg:"#05966922",border:"#059669aa",text:"#6ee7b7"},
+  off:       {bg:"#0f172a",  border:"#1e293b",  text:"#334155"},
+  pto:       {bg:"#0369a122",border:"#0369a166",text:"#7dd3fc"},
+};
+
+function dayConsumesDriving(t){return t==="work"||t==="drive_out"||t==="drive_home";}
+function isFMCSAOffDuty(t){return t==="fly_out"||t==="fly_home";}
+function isWorkDay(t){return t==="work";}
+
+// Build 7-day schedule array given fly-out day, work days count, travel mode
+function buildDeploymentSchedule(flyOutDayIdx, workDays, travelMode){
+  const s=Array(7).fill(DAY_TYPE.OFF);
+  const outT=travelMode==="fly"?DAY_TYPE.FLY_OUT:DAY_TYPE.DRIVE_OUT;
+  const homeT=travelMode==="fly"?DAY_TYPE.FLY_HOME:DAY_TYPE.DRIVE_HOME;
+  s[flyOutDayIdx%7]=outT;
+  for(let i=1;i<=workDays;i++) s[(flyOutDayIdx+i)%7]=DAY_TYPE.WORK;
+  s[(flyOutDayIdx+workDays+1)%7]=homeT;
+  return s;
+}
+
+// ── SHIFT TIMELINE BUILDER ────────────────────────────────────────────────────
+// Given a deployment schedule + per-day clock-in times + shift durations,
+// validate 10h off-duty gaps and 14h window compliance.
+//
+// shiftDefs = [ { dayIdx:0..6, clockIn:"06:00", drivingHours:10, onDutyHours:13 }, … ]
+// Returns { timeline, violations, warnings }
+
+function buildShiftTimeline(schedule, shiftDefs){
+  const timeline=[];
+  const violations=[];
+  const warnings=[];
+  let prevClockOut=null; // decimal hours (0-based from Mon 00:00)
+
+  schedule.forEach((dayType,di)=>{
+    if(isFMCSAOffDuty(dayType)){
+      // Travel day: off-duty, prev clock-out effectively resets
+      // FMCSA: passenger rule means no carrier obligation — 10h reset satisfied
+      timeline.push({di,dayType,note:"FMCSA 395.1(g)(1) — Passenger off-duty. 10h reset satisfied.",offDutyHours:24,clockIn:null,clockOut:null});
+      prevClockOut=null; // full reset
+      return;
+    }
+    if(!isWorkDay(dayType)){
+      timeline.push({di,dayType,note:dayType==="off"?"Day off":dayType,clockIn:null,clockOut:null});
+      if(dayType==="off"||dayType==="pto") prevClockOut=null;
+      return;
+    }
+    // Work day
+    const def=shiftDefs.find(s=>s.dayIdx===di)||{clockIn:"06:00",drivingHours:10,onDutyHours:13};
+    const [ch,cm]=def.clockIn.split(":").map(Number);
+    const clockInDecimal=di*24+ch+cm/60;
+    const onDutyHrs=Math.min(def.onDutyHours||13,14);
+    const drivingHrs=Math.min(def.drivingHours||10,11);
+    const clockOutDecimal=clockInDecimal+onDutyHrs;
+
+    // Enforce 10h off-duty gap
+    if(prevClockOut!==null){
+      const gap=clockInDecimal-prevClockOut;
+      if(gap<10){
+        violations.push({
+          di,
+          rule:"10h Off-Duty Violation (49 CFR 395.3(a)(1))",
+          detail:`Only ${gap.toFixed(1)}h off-duty before ${SHORT_DAYS[di]} shift. Minimum is 10 consecutive hours.`,
+          fix:`Earliest valid clock-in on ${SHORT_DAYS[di]}: ${decimalToTime(prevClockOut+10)}`,
+          severity:"critical",
+        });
+      } else if(gap<11){
+        warnings.push({di,msg:`${SHORT_DAYS[di]}: Only ${gap.toFixed(1)}h off-duty — meets 10h minimum but leaves no buffer.`});
+      }
+    }
+
+    // Enforce 14h on-duty window
+    if(onDutyHrs>14){
+      violations.push({di,rule:"14h On-Duty Window (49 CFR 395.3(a)(2))",detail:`${onDutyHrs}h on-duty exceeds 14h window.`,severity:"critical"});
+    } else if(onDutyHrs>13){
+      warnings.push({di,msg:`${SHORT_DAYS[di]}: ${onDutyHrs}h on-duty — approaching 14h window limit.`});
+    }
+
+    // Enforce 11h driving
+    if(drivingHrs>11){
+      violations.push({di,rule:"11h Driving Limit (49 CFR 395.3(a)(3))",detail:`${drivingHrs}h driving exceeds 11h limit.`,severity:"critical"});
+    }
+
+    timeline.push({di,dayType,clockIn:def.clockIn,clockOut:decimalToTime(clockOutDecimal%24),
+      onDutyHours:onDutyHrs,drivingHours:drivingHrs,
+      offDutyAfter:24-onDutyHrs,
+      offDutyGapBefore:prevClockOut!==null?Math.round((clockInDecimal-prevClockOut)*10)/10:null,
+      firstShift:prevClockOut===null,
+      note:prevClockOut===null?"First shift — 10h satisfied by travel/off day":null,
+    });
+    prevClockOut=clockOutDecimal;
+  });
+
+  return {timeline,violations,warnings};
+}
+
+function decimalToTime(decimal){
+  const h=Math.floor(decimal%24);
+  const m=Math.round((decimal%1)*60);
+  return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+}
+
+// Compute HOS impact for full deployment
+function computeDeploymentHOS(driver, schedule, shiftDefs){
+  if(!schedule) return {drivingUsed:driver.weeklyDriving||0,workDaysScheduled:0,travelDaysOffDuty:0};
+  const workDays=schedule.filter(t=>t==="work").length;
+  const travelDays=schedule.filter(t=>isFMCSAOffDuty(t)).length;
+  const driveDays=schedule.filter(t=>t==="drive_out"||t==="drive_home").length;
+  // Projected driving from work days + any drive travel
+  const avgDrivingPerDay=shiftDefs?.length>0
+    ? shiftDefs.filter(s=>schedule[s.dayIdx]==="work").reduce((a,s)=>a+(s.drivingHours||10),0)/Math.max(1,workDays)
+    : 10;
+  const projectedWorkDriving=workDays*avgDrivingPerDay;
+  const projectedDriveTravelHrs=driveDays*5; // ~5h drive travel
+  const projectedWeeklyDriving=Math.round((driver.weeklyDriving||0)+projectedWorkDriving+projectedDriveTravelHrs);
+  const remaining60h=Math.max(0,DOT_HOS.maxWeeklyDriving-(driver.weeklyDriving||0));
+  return {
+    workDaysScheduled:workDays, travelDaysOffDuty:travelDays, driveTravelDays:driveDays,
+    projectedWeeklyDriving, remaining60h,
+    hosOkForDeployment:projectedWeeklyDriving<=DOT_HOS.maxWeeklyDriving,
+    fmcsaNote:travelDays>0?`${travelDays} travel day${travelDays>1?"s":""} exempt — FMCSA 49 CFR 395.1(g)(1)`:null,
+  };
+}
+
+function validateDeployment(driver, schedule, shiftDefs){
+  const {violations,warnings}=buildShiftTimeline(schedule,shiftDefs||[]);
+  const hos=computeDeploymentHOS(driver,schedule,shiftDefs);
+  if(!hos.hosOkForDeployment) violations.push({rule:"60h/7-Day Cycle (49 CFR 395.3(b))",
+    detail:`Projected ${hos.projectedWeeklyDriving}h driving exceeds 60h limit.`,severity:"critical"});
+  return {violations,warnings};
+}
+
+// Day types for a driver's deployment
+const DAY_TYPE = {
+  WORK:       "work",        // Normal on-duty day — HOS applies fully
+  FLY_OUT:    "fly_out",     // Travel to unit — FULLY off-duty, 0 HOS consumed
+  FLY_HOME:   "fly_home",    // Travel home — FULLY off-duty, 0 HOS consumed
+  DRIVE_OUT:  "drive_out",   // Drove to unit (<400mi) — driving HOS applies
+  DRIVE_HOME: "drive_home",  // Drove home — driving HOS applies
+  OFF:        "off",         // Regular day off
+  PTO:        "pto",         // PTO/leave
+};
+
+const DAY_TYPE_LABEL = {
+  work:       "Work Day",
+  fly_out:    "✈ Fly Out (Off-Duty)",
+  fly_home:   "✈ Fly Home (Off-Duty)",
+  drive_out:  "🚗 Drive Out",
+  drive_home: "🚗 Drive Home",
+  off:        "Day Off",
+  pto:        "PTO / Leave",
+};
+
+const DAY_TYPE_COLOR = {
+  work:       { bg:"#7c3aed22", border:"#7c3aed66", text:"#a78bfa" },
+  fly_out:    { bg:"#0f172a",   border:"#334155",    text:"#64748b" },
+  fly_home:   { bg:"#0f172a",   border:"#334155",    text:"#64748b" },
+  drive_out:  { bg:"#05966922", border:"#05996966",  text:"#6ee7b7" },
+  drive_home: { bg:"#05966922", border:"#05996966",  text:"#6ee7b7" },
+  off:        { bg:"#0f172a",   border:"#1e293b",    text:"#334155" },
+  pto:        { bg:"#0369a122", border:"#0369a166",  text:"#7dd3fc" },
+};
+
+// Does this day type consume HOS driving hours?
+function dayConsumesDriving(type) {
+  return type === DAY_TYPE.WORK || type === DAY_TYPE.DRIVE_OUT || type === DAY_TYPE.DRIVE_HOME;
+}
+
+// Does this day type consume on-duty (non-driving) hours?
+function dayConsumesOnDuty(type) {
+  return type === DAY_TYPE.WORK;
+}
+
+// Is this an off-duty travel day per FMCSA 395.1(g)(1)?
+function isFMCSAOffDuty(type) {
+  return type === DAY_TYPE.FLY_OUT || type === DAY_TYPE.FLY_HOME;
+}
+
+// Build a deployment week schedule given a fly-out day index and work days count
+// Returns array of 7 day-type strings indexed 0=Mon … 6=Sun
+function buildDeploymentSchedule(flyOutDayIdx, workDays, travelMode) {
+  const schedule = Array(7).fill(DAY_TYPE.OFF);
+  const outType = travelMode === "fly" ? DAY_TYPE.FLY_OUT : DAY_TYPE.DRIVE_OUT;
+  const homeType = travelMode === "fly" ? DAY_TYPE.FLY_HOME : DAY_TYPE.DRIVE_HOME;
+  schedule[flyOutDayIdx % 7] = outType;
+  for (let i = 1; i <= workDays; i++) {
+    schedule[(flyOutDayIdx + i) % 7] = DAY_TYPE.WORK;
+  }
+  schedule[(flyOutDayIdx + workDays + 1) % 7] = homeType;
+  return schedule;
+}
+
+// Compute effective HOS for a driver given their deployment schedule this week
+// Returns { drivingUsed, onDutyUsed, workDaysScheduled, travelDaysOffDuty }
+function computeDeploymentHOS(driver, deploymentSchedule) {
+  if (!deploymentSchedule) return { drivingUsed: driver.weeklyDriving||0, onDutyUsed: driver.weeklyOnDuty||0, workDaysScheduled: 0, travelDaysOffDuty: 0 };
+  const workDays = deploymentSchedule.filter(d => d === DAY_TYPE.WORK).length;
+  const travelDays = deploymentSchedule.filter(d => isFMCSAOffDuty(d)).length;
+  // Each work day: assume ~10h driving + 4h MA = 14h on-duty (worst case for planning)
+  // Travel days: 0h driving, 0h on-duty
+  const projectedDriving = workDays * 10;
+  const projectedOnDuty = workDays * 14;
+  const remaining60h = Math.max(0, DOT_HOS.maxWeeklyDriving - (driver.weeklyDriving||0));
+  const hosOkForDeployment = projectedDriving <= remaining60h;
+  return {
+    drivingUsed: driver.weeklyDriving||0,
+    onDutyUsed: driver.weeklyOnDuty||0,
+    workDaysScheduled: workDays,
+    travelDaysOffDuty: travelDays,
+    projectedWeeklyDriving: (driver.weeklyDriving||0) + projectedDriving,
+    hosOkForDeployment,
+    remaining60h,
+    fmcsaNote: travelDays > 0
+      ? `${travelDays} travel day${travelDays>1?"s":""} exempt per FMCSA 49 CFR 395.1(g)(1)`
+      : null,
+  };
+}
+
+// Validate a deployment doesn't violate HOS
+function validateDeployment(driver, deploymentSchedule, dailyDrivingHours) {
+  const warnings = [];
+  let runningWeekly = driver.weeklyDriving || 0;
+  deploymentSchedule.forEach((dayType, i) => {
+    if (!dayConsumesDriving(dayType)) return;
+    const dayHours = dailyDrivingHours || 10;
+    runningWeekly += dayHours;
+    if (runningWeekly > DOT_HOS.maxWeeklyDriving) {
+      warnings.push(`Day ${i+1} (${DAY_TYPE_LABEL[dayType]}): would exceed 60h weekly driving limit`);
+    }
+    if (dayHours > DOT_HOS.maxDrivingPerDay) {
+      warnings.push(`Day ${i+1}: ${dayHours}h driving exceeds 11h daily limit`);
+    }
+  });
+  return warnings;
+}
+
+const NOTIF_OK=typeof window!=="undefined"&&"Notification" in window;
+function tryPush(drivers){
+  if(!NOTIF_OK)return;
+  try{if(window.Notification.permission!=="granted")return;
+    drivers.forEach(d=>{const h=hos(d);if(!h.ok)new window.Notification(`🚨 HOS — ${d.name}`,{body:h.reason});});}
+  catch(e){}
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// LEAFLET MAP
+// ═══════════════════════════════════════════════════════════════════════════════
+const LCSS=`.leaflet-container{background:#0f172a}.leaflet-tile{filter:brightness(.65)saturate(.5)hue-rotate(195deg)}.leaflet-control-zoom a{background:#1e293b;color:#94a3b8;border-color:#334155}.leaflet-control-zoom a:hover{background:#334155}.leaflet-popup-content-wrapper{background:#1e293b;border:1px solid #334155;border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,.7)}.leaflet-popup-content{color:#e2e8f0;font-size:12px;margin:10px 14px}.leaflet-popup-tip{background:#1e293b}.leaflet-popup-close-button{color:#64748b!important}`;
+
+function FleetMap({units,clinics,assignments,day,onClinic,drivers}){
+  const ref=useRef(null),lm=useRef(null),layers=useRef([]),L=useRef(null);
+  useEffect(()=>{
+    if(window.L){L.current=window.L;init();return;}
+    const lnk=document.createElement("link");lnk.rel="stylesheet";lnk.href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css";document.head.appendChild(lnk);
+    const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js";
+    s.onload=()=>{L.current=window.L;init();};document.head.appendChild(s);
+  },[]);
+  function init(){if(lm.current||!ref.current)return;lm.current=L.current.map(ref.current,{zoomControl:true,attributionControl:false}).setView([39.5,-98.35],4);L.current.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18}).addTo(lm.current);L.current.control.attribution({prefix:"© OpenStreetMap"}).addTo(lm.current);draw();}
+  function clr(){layers.current.forEach(l=>{try{lm.current?.removeLayer(l)}catch(e){}});layers.current=[];}
+  function draw(){
+    if(!lm.current||!L.current)return;clr();
+    const da=assignments.filter(a=>a.day===day);
+    units.forEach((u,ui)=>{
+      const col=UNIT_COLORS[ui%UNIT_COLORS.length];
+      let prev=[u.lat,u.lng];
+      da.filter(a=>a.unitId===u.id).forEach(a=>{
+        const cl=clinics.find(c=>c.id===a.clinicId);if(!cl)return;
+        const ln=L.current.polyline([prev,[cl.lat,cl.lng]],{color:col,weight:2.5,opacity:.75,dashArray:"7,5"}).addTo(lm.current);
+        layers.current.push(ln);prev=[cl.lat,cl.lng];
+      });
+    });
+    units.forEach((u,ui)=>{
+      const col=UNIT_COLORS[ui%UNIT_COLORS.length];
+      const mk=L.current.marker([u.lat,u.lng],{icon:L.current.divIcon({className:"",html:`<div style="width:36px;height:36px;border-radius:8px;background:${col}22;border:2px solid ${col};display:flex;align-items:center;justify-content:center;font-size:16px;box-shadow:0 0 10px ${col}44">🚐</div>`,iconSize:[36,36],iconAnchor:[18,18]})}).addTo(lm.current);
+      mk.bindPopup(`<b style="color:${col}">${u.name}</b><br><span style="color:#94a3b8">${u.type}</span><br><span style="color:#64748b;font-size:11px">📍 ${u.currentCity||u.homeBase}</span>`);
+      layers.current.push(mk);
+    });
+    // Draw driver current positions
+    if(drivers){drivers.forEach(d=>{
+      const mk=L.current.marker([d.currentLat||d.homeLat||39.5,d.currentLng||d.homeLng||-98.35],{icon:L.current.divIcon({className:"",html:`<div style="width:24px;height:24px;border-radius:50%;background:${d.color}33;border:2px solid ${d.color};display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:bold;color:${d.color}">${d.name.split(" ").map(w=>w[0]).join("").slice(0,2)}</div>`,iconSize:[24,24],iconAnchor:[12,12]})}).addTo(lm.current);
+      mk.bindPopup(`<b style="color:${d.color}">${d.name}</b>${d.role==="senior"?" ★":""}<br><span style="color:#94a3b8;font-size:11px">📍 ${d.currentCity||d.homeCity||"Unknown"}</span><br><span style="color:#64748b;font-size:10px">${d.cdl} · ${hos(d).ok?"HOS OK":"HOS LIMIT"}</span>`);
+      layers.current.push(mk);
+    });}
+    clinics.forEach(cl=>{
+      const a=da.find(x=>x.clinicId===cl.id);
+      const ui=a?units.findIndex(u=>u.id===a.unitId):-1;
+      const col=ui>=0?UNIT_COLORS[ui%UNIT_COLORS.length]:"#475569";
+      const mk=L.current.marker([cl.lat,cl.lng],{icon:L.current.divIcon({className:"",html:`<div style="width:26px;height:26px;border-radius:6px;background:${col}33;border:2px solid ${col};display:flex;align-items:center;justify-content:center;font-size:12px;cursor:pointer;">🏥</div>`,iconSize:[26,26],iconAnchor:[13,13]})}).addTo(lm.current);
+      mk.bindPopup(`<b style="color:${col}">${cl.name}</b><br><span style="color:#94a3b8;font-size:11px">${cl.address||""}</span>`);
+      mk.on("click",()=>onClinic?.(cl));layers.current.push(mk);
+    });
+  }
+  useEffect(()=>{draw();},[units,clinics,assignments,day]);
+  return(
+    <div className="relative w-full h-full rounded-xl overflow-hidden border border-slate-700/80">
+      <div ref={ref} style={{width:"100%",height:"100%"}}/>
+      <div className="absolute bottom-3 left-3 bg-slate-900/90 backdrop-blur border border-slate-700 rounded-lg p-2 z-[1000] text-xs space-y-1">
+        {units.map((u,i)=><div key={u.id} className="flex items-center gap-2"><div style={{width:8,height:8,borderRadius:2,background:UNIT_COLORS[i%UNIT_COLORS.length]}}/><span className="text-slate-400">{u.name}</span></div>)}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SHARED ATOMS
+// ═══════════════════════════════════════════════════════════════════════════════
+function Badge({children,color="slate"}){
+  const c={green:"bg-emerald-900/60 text-emerald-300 border-emerald-700",red:"bg-red-900/60 text-red-300 border-red-700",yellow:"bg-amber-900/60 text-amber-300 border-amber-700",blue:"bg-sky-900/60 text-sky-300 border-sky-700",slate:"bg-slate-700/60 text-slate-300 border-slate-600",purple:"bg-violet-900/60 text-violet-300 border-violet-700",gold:"bg-yellow-900/60 text-yellow-300 border-yellow-700"};
+  return <span className={`text-xs px-2 py-0.5 rounded-full border font-mono ${c[color]||c.slate}`}>{children}</span>;
+}
+function Card({children,className=""}){return <div className={`bg-slate-800/60 border border-slate-700/80 rounded-xl p-4 ${className}`}>{children}</div>;}
+function Inp({label,value,onChange,type="text",placeholder="",min,max,step,className=""}){
+  return(<div className={className}>{label&&<label className="text-xs text-slate-400 block mb-1">{label}</label>}<input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} min={min} max={max} step={step} className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-1.5 text-sm text-slate-200"/></div>);
+}
+function Sel({label,value,onChange,options,className=""}){
+  return(<div className={className}>{label&&<label className="text-xs text-slate-400 block mb-1">{label}</label>}<select value={value} onChange={e=>onChange(e.target.value)} className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-1.5 text-sm text-slate-200">{options.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>);
+}
+function HOSBar({value,max,color}){
+  const pct=Math.min((value/max)*100,100),col=pct>85?"#ef4444":pct>72?"#f59e0b":color||"#7c3aed";
+  return <div className="h-1.5 bg-slate-700/80 rounded-full overflow-hidden"><div className="h-full rounded-full transition-all duration-500" style={{width:`${pct}%`,background:col}}/></div>;
+}
+function Modal({title,children,onClose,wide=false}){
+  return(
+    <div className="fixed inset-0 z-[9000] flex items-center justify-center p-4 bg-black/75">
+      <div className={`bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl w-full ${wide?"max-w-2xl":"max-w-lg"} max-h-[90vh] flex flex-col`}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700 shrink-0">
+          <h3 className="font-bold text-slate-200" style={{fontFamily:"Syne,sans-serif"}}>{title}</h3>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-300 text-xl leading-none">✕</button>
+        </div>
+        <div className="p-5 overflow-y-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DATA TOOLBAR (save/export/import indicator)
+// ═══════════════════════════════════════════════════════════════════════════════
+function DataToolbar({onExport,onImport,lastSaved}){
+  const fRef=useRef(null);
+  return(
+    <div className="flex items-center gap-2">
+      {lastSaved&&<span className="text-xs text-slate-600 hidden sm:block">Saved {lastSaved}</span>}
+      <button onClick={onExport} className="px-3 py-1.5 rounded-lg text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 flex items-center gap-1.5">
+        ↓ Export
+      </button>
+      <button onClick={()=>fRef.current?.click()} className="px-3 py-1.5 rounded-lg text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 flex items-center gap-1.5">
+        ↑ Import
+      </button>
+      <input ref={fRef} type="file" accept=".json" className="hidden" onChange={e=>{if(e.target.files[0])onImport(e.target.files[0]);e.target.value="";}}/>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// NOTIFICATION BELL
+// ═══════════════════════════════════════════════════════════════════════════════
+function NotifBell({drivers}){
+  const [open,setOpen]=useState(false);
+  const [pushOn,setPushOn]=useState(false);
+  const alerts=hosAlerts(drivers);
+  useEffect(()=>{if(NOTIF_OK)try{setPushOn(window.Notification.permission==="granted");}catch(e){}},[]);
+  useEffect(()=>{if(pushOn)tryPush(drivers);},[drivers,pushOn]);
+  const enablePush=async()=>{
+    if(!NOTIF_OK)return;
+    try{const r=await window.Notification.requestPermission();setPushOn(r==="granted");}catch(e){}
+  };
+  const crit=alerts.filter(a=>a.level==="critical").length;
+  const warn=alerts.filter(a=>a.level==="warning").length;
+  return(
+    <div className="relative">
+      <button onClick={()=>setOpen(v=>!v)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border transition-all ${crit>0?"border-red-700 bg-red-900/30 text-red-300":warn>0?"border-amber-700 bg-amber-900/20 text-amber-300":"border-slate-700 bg-slate-800 text-slate-400"}`}>
+        <span>{crit>0?"🚨":warn>0?"⚠️":"🔔"}</span>
+        {alerts.length>0&&<span className="font-mono font-bold">{alerts.length}</span>}
+      </button>
+      {open&&(
+        <div className="absolute right-0 top-10 w-80 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-[3000]">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700">
+            <span className="text-sm font-semibold text-slate-200">HOS Alerts</span>
+            <div className="flex items-center gap-2">
+              {NOTIF_OK&&!pushOn&&<button onClick={enablePush} className="text-xs text-violet-400 underline">Enable push</button>}
+              {pushOn&&<span className="text-xs text-emerald-400">Push on</span>}
+              <button onClick={()=>setOpen(false)} className="text-slate-500">✕</button>
+            </div>
+          </div>
+          <div className="max-h-64 overflow-y-auto">
+            {alerts.length===0
+              ?<div className="px-4 py-5 text-center text-sm text-slate-500">✓ All drivers within HOS limits</div>
+              :alerts.map(a=>(
+                <div key={a.id} className={`px-4 py-3 border-b border-slate-700/40 ${a.level==="critical"?"bg-red-900/20":"bg-amber-900/10"}`}>
+                  <div className={`text-xs font-bold ${a.level==="critical"?"text-red-300":"text-amber-300"}`}>{a.level==="critical"?"🚨 CRITICAL":"⚠️ WARNING"}</div>
+                  <div className="text-xs font-medium text-slate-200 mt-0.5">{a.title}</div>
+                  <div className="text-xs text-slate-400">{a.msg}</div>
+                </div>
+              ))
+            }
+          </div>
+          <div className="px-4 py-2 bg-slate-700/30 text-xs text-slate-500 rounded-b-xl">Alerts at 9h driving / 50h weekly</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SCREENSHOT / SCHEDULE PRINT VIEW
+// ═══════════════════════════════════════════════════════════════════════════════
+function ScreenshotView({drivers,units,clinics,assignments,pto,onClose}){
+  const [weekLabel,setWeekLabel]=useState(()=>{
+    const d=new Date();
+    const mon=new Date(d);mon.setDate(d.getDate()-(d.getDay()||7)+1);
+    const sun=new Date(mon);sun.setDate(mon.getDate()+6);
+    return `Week of ${mon.toLocaleDateString("en-US",{month:"short",day:"numeric"})} – ${sun.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"})}`;
+  });
+  const regular=drivers.filter(d=>d.role==="regular");
+  const senior=drivers.filter(d=>d.role==="senior");
+
+  return(
+    <div className="fixed inset-0 z-[9500] bg-white overflow-auto" id="screenshot-root">
+      <style>{`@media print{.no-print{display:none!important}#screenshot-root{position:static}}@import url('https://fonts.googleapis.com/css2?family=Syne:wght@700;800&display=swap');`}</style>
+      <div className="no-print flex items-center gap-3 px-6 py-3 bg-slate-800 text-white">
+        <span className="text-sm font-medium">Screenshot Mode — Hide this bar then screenshot</span>
+        <button onClick={()=>window.print()} className="px-4 py-1.5 rounded-lg text-xs bg-violet-700 hover:bg-violet-600">🖨 Print / Save PDF</button>
+        <button onClick={onClose} className="ml-auto px-4 py-1.5 rounded-lg text-xs bg-slate-700 hover:bg-slate-600">✕ Close</button>
+      </div>
+      <div className="p-6 max-w-[1100px] mx-auto" style={{fontFamily:"Arial,sans-serif",color:"#111"}}>
+        {/* Header */}
+        <div className="flex items-start justify-between mb-4 border-b-2 border-gray-800 pb-3">
+          <div>
+            <div className="text-2xl font-black" style={{fontFamily:"Syne,sans-serif",letterSpacing:"-0.03em"}}>MedFleet — Weekly Schedule</div>
+            <div className="text-sm text-gray-500 mt-0.5">{weekLabel}</div>
+          </div>
+          <div className="text-right text-xs text-gray-400">
+            <div>Generated {new Date().toLocaleString()}</div>
+            <div>{regular.length} Drivers · {senior.length} Senior Floaters · {units.length} Units</div>
+          </div>
+        </div>
+        <div className="no-print mb-3">
+          <input value={weekLabel} onChange={e=>setWeekLabel(e.target.value)} className="border border-gray-300 rounded px-3 py-1 text-sm w-full" placeholder="Edit week label…"/>
+        </div>
+
+        {/* Regular drivers schedule */}
+        <div className="mb-5">
+          <div className="text-xs font-bold uppercase tracking-widest text-gray-500 mb-2">Regular Drivers</div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:"11px"}}>
+            <thead>
+              <tr style={{background:"#1e293b",color:"white"}}>
+                <th style={{textAlign:"left",padding:"6px 8px",width:"130px"}}>Driver</th>
+                {SHORT_DAYS.map(d=><th key={d} style={{textAlign:"center",padding:"6px 4px",width:"110px"}}>{d}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {regular.map((drv,ri)=>(
+                <tr key={drv.id} style={{background:ri%2===0?"#f8fafc":"#fff",borderBottom:"1px solid #e2e8f0"}}>
+                  <td style={{padding:"6px 8px",fontWeight:600,verticalAlign:"top"}}>
+                    <div>{drv.name}</div>
+                    <div style={{color:"#64748b",fontSize:"10px"}}>{drv.cdl}</div>
+                    {!hos(drv).ok&&<div style={{color:"#dc2626",fontSize:"10px"}}>⚠ HOS</div>}
+                  </td>
+                  {DAYS.map((_,di)=>{
+                    const onPTO=isPTO(drv,pto,di);
+                    const da=assignments.filter(a=>a.day===di&&a.driverId===drv.id);
+                    return(
+                      <td key={di} style={{padding:"4px",verticalAlign:"top",textAlign:"center"}}>
+                        {onPTO
+                          ?<div style={{background:"#e0f2fe",color:"#0369a1",borderRadius:4,padding:"3px 6px",fontSize:"10px",fontWeight:600}}>PTO</div>
+                          :(()=>{
+                            const depSched=drv.deploymentSchedule;
+                            const depDayType=depSched?depSched[di]:null;
+                            if(depDayType&&isFMCSAOffDuty(depDayType)) return <div style={{background:"#f1f5f9",color:"#94a3b8",borderRadius:4,padding:"3px 6px",fontSize:"10px",fontStyle:"italic"}}>✈ Off-Duty Travel</div>;
+                            if(depDayType&&(depDayType==="drive_out"||depDayType==="drive_home")) return <div style={{background:"#f0fdf4",color:"#16a34a",borderRadius:4,padding:"3px 6px",fontSize:"10px"}}>🚗 Drive</div>;
+                            return da.map(a=>{
+                            const cl=clinics.find(c=>c.id===a.clinicId);
+                            const un=units.find(u=>u.id===a.unitId);
+                            const ui=units.findIndex(u=>u.id===a.unitId);
+                            const col=UNIT_COLORS[ui%UNIT_COLORS.length];
+                            return(
+                              <div key={a.clinicId} style={{background:`${col}18`,border:`1px solid ${col}66`,borderRadius:4,padding:"3px 5px",marginBottom:2}}>
+                                <div style={{fontWeight:700,color:col,fontSize:"10px"}}>{cl?.name||a.clinicId}</div>
+                                <div style={{color:"#475569",fontSize:"10px"}}>{un?.name}</div>
+                                {a.scheduledArrival&&<div style={{color:"#94a3b8",fontSize:"9px"}}>{a.scheduledArrival}</div>}
+                              </div>
+                            );
+                          })
+                        })()}
+                        {!onPTO&&!((drv.deploymentSchedule?.[di]))&&da.length===0&&<span style={{color:"#cbd5e1",fontSize:"10px"}}>—</span>}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Senior Floaters */}
+        <div className="mb-5">
+          <div className="text-xs font-bold uppercase tracking-widest text-gray-500 mb-2">Senior Floaters</div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:"11px"}}>
+            <thead>
+              <tr style={{background:"#78350f",color:"white"}}>
+                <th style={{textAlign:"left",padding:"6px 8px",width:"130px"}}>Floater</th>
+                {SHORT_DAYS.map(d=><th key={d} style={{textAlign:"center",padding:"6px 4px"}}>{d}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {senior.map((drv,ri)=>(
+                <tr key={drv.id} style={{background:ri%2===0?"#fffbeb":"#fff",borderBottom:"1px solid #e2e8f0"}}>
+                  <td style={{padding:"6px 8px",fontWeight:600,verticalAlign:"top"}}>
+                    <div>{drv.name}</div>
+                    <div style={{color:"#92400e",fontSize:"10px"}}>Senior Floater</div>
+                  </td>
+                  {DAYS.map((_,di)=>{
+                    const onPTO=isPTO(drv,pto,di);
+                    const da=assignments.filter(a=>a.day===di&&a.driverId===drv.id);
+                    const trainToday=(drv.trainingLog||[]).filter(t=>t.day===di);
+                    const maintToday=(drv.maintenanceLog||[]).filter(t=>t.day===di);
+                    return(
+                      <td key={di} style={{padding:"4px",verticalAlign:"top",textAlign:"center"}}>
+                        {onPTO
+                          ?<div style={{background:"#e0f2fe",color:"#0369a1",borderRadius:4,padding:"3px 6px",fontSize:"10px",fontWeight:600}}>PTO</div>
+                          :<>
+                            {da.map(a=>{const cl=clinics.find(c=>c.id===a.clinicId);return <div key={a.clinicId} style={{background:"#fef3c7",border:"1px solid #d97706",borderRadius:4,padding:"2px 4px",marginBottom:2,fontSize:"10px",color:"#92400e",fontWeight:600}}>{cl?.name}</div>;})}
+                            {trainToday.map(t=><div key={t.id} style={{background:"#ede9fe",border:"1px solid #7c3aed",borderRadius:4,padding:"2px 4px",marginBottom:2,fontSize:"9px",color:"#6d28d9"}}>🎓 {t.type}</div>)}
+                            {maintToday.map(t=><div key={t.id} style={{background:"#ecfdf5",border:"1px solid #059669",borderRadius:4,padding:"2px 4px",marginBottom:2,fontSize:"9px",color:"#065f46"}}>🔧 {t.unit}</div>)}
+                            {da.length===0&&trainToday.length===0&&maintToday.length===0&&<span style={{color:"#cbd5e1",fontSize:"10px"}}>Float</span>}
+                          </>
+                        }
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Unit assignments summary */}
+        <div className="mb-4">
+          <div className="text-xs font-bold uppercase tracking-widest text-gray-500 mb-2">Unit Assignments by Day</div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:"10px"}}>
+            <thead><tr style={{background:"#f1f5f9"}}><th style={{textAlign:"left",padding:"4px 8px"}}>Unit</th>{SHORT_DAYS.map(d=><th key={d} style={{textAlign:"center",padding:"4px"}}>{d}</th>)}</tr></thead>
+            <tbody>
+              {units.map(u=>(
+                <tr key={u.id} style={{borderBottom:"1px solid #e2e8f0"}}>
+                  <td style={{padding:"4px 8px",fontWeight:600}}>{u.name}<div style={{color:"#94a3b8",fontSize:"9px"}}>{u.type}</div></td>
+                  {DAYS.map((_,di)=>{
+                    const a=assignments.find(x=>x.unitId===u.id&&x.day===di);
+                    const cl=clinics.find(c=>c.id===a?.clinicId);
+                    const drv=drivers.find(d=>d.id===a?.driverId);
+                    return <td key={di} style={{padding:"4px",textAlign:"center"}}>
+                      {a?<div><div style={{fontWeight:600,color:"#334155",fontSize:"10px"}}>{cl?.name}</div><div style={{color:"#94a3b8",fontSize:"9px"}}>{drv?.name||"No driver"}</div></div>:<span style={{color:"#cbd5e1"}}>—</span>}
+                    </td>;
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div style={{fontSize:"9px",color:"#94a3b8",borderTop:"1px solid #e2e8f0",paddingTop:8,marginTop:8}}>
+          DOT HOS: 11h driving/day · 14h on-duty window · 10h off-duty minimum · 60h/7-day cycle · MedFleet Commander
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SENIOR FLOATER TAB
+// ═══════════════════════════════════════════════════════════════════════════════
+function FloaterView({drivers,setDrivers,units}){
+  const seniors=drivers.filter(d=>d.role==="senior");
+  const [sel,setSel]=useState(seniors[0]?.id||null);
+  const [trainModal,setTrainModal]=useState(false);
+  const [maintModal,setMaintModal]=useState(false);
+  const [tForm,setTForm]=useState({type:TRAINING_TYPES[0],day:0,hours:4,notes:""});
+  const [mForm,setMForm]=useState({unitId:"",type:MAINT_TYPES[0],day:0,notes:"",status:"completed"});
+  const drv=drivers.find(d=>d.id===sel);
+
+  const addTraining=()=>{
+    setDrivers(p=>p.map(d=>d.id===sel?{...d,trainingLog:[...(d.trainingLog||[]),{id:`tr-${Date.now()}`,...tForm}]}:d));
+    setTrainModal(false);setTForm({type:TRAINING_TYPES[0],day:0,hours:4,notes:""});
+  };
+  const addMaint=()=>{
+    setDrivers(p=>p.map(d=>d.id===sel?{...d,maintenanceLog:[...(d.maintenanceLog||[]),{id:`mn-${Date.now()}`,...mForm}]}:d));
+    setMaintModal(false);setMForm({unitId:"",type:MAINT_TYPES[0],day:0,notes:"",status:"completed"});
+  };
+  const delTrain=(tid)=>setDrivers(p=>p.map(d=>d.id===sel?{...d,trainingLog:(d.trainingLog||[]).filter(t=>t.id!==tid)}:d));
+  const delMaint=(mid)=>setDrivers(p=>p.map(d=>d.id===sel?{...d,maintenanceLog:(d.maintenanceLog||[]).filter(t=>t.id!==mid)}:d));
+  const updateNotes=(notes)=>setDrivers(p=>p.map(d=>d.id===sel?{...d,notes}:d));
+
+  return(
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <h2 className="text-base font-bold text-amber-400" style={{fontFamily:"Syne,sans-serif"}}>★ Senior Floaters</h2>
+        <div className="flex gap-2">
+          {seniors.map(d=>(
+            <button key={d.id} onClick={()=>setSel(d.id)}
+              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-all border ${sel===d.id?"bg-amber-900/40 border-amber-600 text-amber-300":"bg-slate-700 border-slate-600 text-slate-400 hover:bg-slate-600"}`}>
+              {d.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {drv&&(
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Info + HOS */}
+          <Card className="border-amber-800/40">
+            <div className="flex items-start justify-between mb-3">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <div style={{width:10,height:10,borderRadius:2,background:drv.color}}/>
+                  <span className="font-bold text-amber-300" style={{fontFamily:"Syne,sans-serif"}}>{drv.name}</span>
+                  <Badge color="gold">Senior Floater</Badge>
+                  <Badge color="blue">{drv.cdl}</Badge>
+                </div>
+                <div className="text-xs text-slate-500">{drv.phone}</div>
+              </div>
+              <Badge color={!hos(drv).ok?"red":hos(drv).warn?"yellow":"green"}>{!hos(drv).ok?"HOS LIMIT":hos(drv).warn?"WARN":"OK"}</Badge>
+            </div>
+            <div className="space-y-2 mb-3">
+              <div><div className="flex justify-between text-xs text-slate-400 mb-1"><span>Daily Driving</span><span>{fh(drv.todayDriving||0)} / 11h</span></div><HOSBar value={drv.todayDriving||0} max={DOT_HOS.maxDrivingPerDay} color={drv.color}/></div>
+              <div><div className="flex justify-between text-xs text-slate-400 mb-1"><span>Weekly Driving</span><span>{fh(drv.weeklyDriving||0)} / 60h</span></div><HOSBar value={drv.weeklyDriving||0} max={DOT_HOS.maxWeeklyDriving} color={drv.color}/></div>
+            </div>
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Manager Notes</label>
+              <textarea value={drv.notes||""} onChange={e=>updateNotes(e.target.value)} rows={3} placeholder="Floater notes, specialties, availability preferences…"
+                className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-xs text-slate-200 resize-none"/>
+            </div>
+          </Card>
+
+          {/* Training Log */}
+          <Card>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-violet-300">🎓 Training Log</h3>
+              <button onClick={()=>setTrainModal(true)} className="px-3 py-1 rounded-lg text-xs bg-violet-700 hover:bg-violet-600 text-white">+ Add</button>
+            </div>
+            {(drv.trainingLog||[]).length===0
+              ?<div className="text-xs text-slate-600 text-center py-4 border border-dashed border-slate-700 rounded-lg">No training logged</div>
+              :<div className="space-y-2">
+                {[...(drv.trainingLog||[])].reverse().map(t=>(
+                  <div key={t.id} className="flex items-start justify-between rounded-lg px-3 py-2 bg-violet-900/20 border border-violet-800/30">
+                    <div>
+                      <div className="text-xs font-medium text-violet-300">{t.type}</div>
+                      <div className="text-xs text-slate-500">{SHORT_DAYS[t.day]} · {fh(t.hours)}{t.notes&&` · ${t.notes}`}</div>
+                    </div>
+                    <button onClick={()=>delTrain(t.id)} className="text-slate-600 hover:text-red-400 text-xs ml-2 shrink-0">✕</button>
+                  </div>
+                ))}
+              </div>
+            }
+          </Card>
+
+          {/* Maintenance Log */}
+          <Card className="lg:col-span-2">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-emerald-300">🔧 Maintenance Assignments</h3>
+              <button onClick={()=>setMaintModal(true)} className="px-3 py-1 rounded-lg text-xs bg-emerald-700 hover:bg-emerald-600 text-white">+ Add</button>
+            </div>
+            {(drv.maintenanceLog||[]).length===0
+              ?<div className="text-xs text-slate-600 text-center py-4 border border-dashed border-slate-700 rounded-lg">No maintenance tasks logged</div>
+              :<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {[...(drv.maintenanceLog||[])].reverse().map(m=>{
+                  const unit=units.find(u=>u.id===m.unitId);
+                  return(
+                    <div key={m.id} className="flex items-start justify-between rounded-lg px-3 py-2 bg-emerald-900/20 border border-emerald-800/30">
+                      <div>
+                        <div className="text-xs font-medium text-emerald-300">{m.type}</div>
+                        <div className="text-xs text-slate-400">{unit?.name||"No unit"} · {SHORT_DAYS[m.day]}</div>
+                        <Badge color={m.status==="completed"?"green":"yellow"}>{m.status}</Badge>
+                        {m.notes&&<div className="text-xs text-slate-500 mt-0.5">{m.notes}</div>}
+                      </div>
+                      <button onClick={()=>delMaint(m.id)} className="text-slate-600 hover:text-red-400 text-xs ml-2 shrink-0">✕</button>
+                    </div>
+                  );
+                })}
+              </div>
+            }
+          </Card>
+        </div>
+      )}
+
+      {trainModal&&<Modal title="Log Training" onClose={()=>setTrainModal(false)}>
+        <div className="space-y-3">
+          <Sel label="Training Type" value={tForm.type} onChange={v=>setTForm(p=>({...p,type:v}))} options={TRAINING_TYPES.map(t=>[t,t])}/>
+          <div className="grid grid-cols-2 gap-3">
+            <Sel label="Day" value={String(tForm.day)} onChange={v=>setTForm(p=>({...p,day:+v}))} options={SHORT_DAYS.map((d,i)=>[String(i),d])}/>
+            <Inp label="Hours" type="number" min="0.5" max="14" step="0.5" value={tForm.hours} onChange={v=>setTForm(p=>({...p,hours:+v}))}/>
+          </div>
+          <Inp label="Notes" value={tForm.notes} onChange={v=>setTForm(p=>({...p,notes:v}))} placeholder="Optional details"/>
+          <div className="flex gap-2 pt-1">
+            <button onClick={addTraining} className="flex-1 py-2 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 text-white">Save</button>
+            <button onClick={()=>setTrainModal(false)} className="px-4 py-2 rounded-lg text-sm bg-slate-700 text-slate-300">Cancel</button>
+          </div>
+        </div>
+      </Modal>}
+
+      {maintModal&&<Modal title="Log Maintenance Task" onClose={()=>setMaintModal(false)}>
+        <div className="space-y-3">
+          <Sel label="Maintenance Type" value={mForm.type} onChange={v=>setMForm(p=>({...p,type:v}))} options={MAINT_TYPES.map(t=>[t,t])}/>
+          <Sel label="Unit" value={mForm.unitId} onChange={v=>setMForm(p=>({...p,unitId:v}))} options={[["","— Select Unit —"],...units.map(u=>[u.id,u.name])]}/>
+          <div className="grid grid-cols-2 gap-3">
+            <Sel label="Day" value={String(mForm.day)} onChange={v=>setMForm(p=>({...p,day:+v}))} options={SHORT_DAYS.map((d,i)=>[String(i),d])}/>
+            <Sel label="Status" value={mForm.status} onChange={v=>setMForm(p=>({...p,status:v}))} options={[["completed","Completed"],["in-progress","In Progress"],["scheduled","Scheduled"]]}/>
+          </div>
+          <Inp label="Notes" value={mForm.notes} onChange={v=>setMForm(p=>({...p,notes:v}))} placeholder="Optional notes"/>
+          <div className="flex gap-2 pt-1">
+            <button onClick={addMaint} className="flex-1 py-2 rounded-lg text-sm bg-emerald-700 hover:bg-emerald-600 text-white">Save</button>
+            <button onClick={()=>setMaintModal(false)} className="px-4 py-2 rounded-lg text-sm bg-slate-700 text-slate-300">Cancel</button>
+          </div>
+        </div>
+      </Modal>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DRIVERS VIEW (regular drivers management)
+// ═══════════════════════════════════════════════════════════════════════════════
+function DriversView({drivers,setDrivers}){
+  const [modal,setModal]=useState(false);
+  const [editId,setEditId]=useState(null);
+  const [form,setForm]=useState({name:"",role:"regular",cdl:"CDL-A",phone:"",color:DR_COLORS[0],status:"available",currentCity:"",currentLat:39.5,currentLng:-98.35});
+  const [logM,setLogM]=useState({dId:null,type:"driving",hours:1});
+  const regular=drivers.filter(d=>d.role==="regular");
+
+  const save=()=>{
+    if(!form.name)return;
+    if(editId){setDrivers(p=>p.map(d=>d.id===editId?{...d,...form}:d));}
+    else{setDrivers(p=>[...p,makeDriver(`D${Date.now()}`,form.name,form.role,form.cdl,form.phone,form.color)]);}
+    setModal(false);setEditId(null);setForm({name:"",role:"regular",cdl:"CDL-A",phone:"",color:DR_COLORS[0],status:"available",currentCity:"",currentLat:39.5,currentLng:-98.35});
+  };
+  const startEdit=d=>{setEditId(d.id);setForm({name:d.name,role:d.role,cdl:d.cdl,phone:d.phone||"",color:d.color,status:d.status,currentCity:d.currentCity||d.homeCity||"",currentLat:d.currentLat||d.homeLat||39.5,currentLng:d.currentLng||d.homeLng||-98.35});setModal(true);};
+  const del=id=>{ if(confirm("Remove this driver?"))setDrivers(p=>p.filter(d=>d.id!==id)); };
+  const logHours=dId=>{
+    setDrivers(p=>p.map(d=>{
+      if(d.id!==dId)return d;
+      const h=logM.hours;
+      return{...d,weeklyDriving:(d.weeklyDriving||0)+(logM.type==="driving"?h:0),weeklyOnDuty:(d.weeklyOnDuty||0)+h,todayDriving:(d.todayDriving||0)+(logM.type==="driving"?h:0),todayOnDuty:(d.todayOnDuty||0)+h};
+    }));
+  };
+  const resetDay=id=>setDrivers(p=>p.map(d=>d.id===id?{...d,todayDriving:0,todayOnDuty:0}:d));
+  const resetWeek=id=>setDrivers(p=>p.map(d=>d.id===id?{...d,weeklyDriving:0,weeklyOnDuty:0,todayDriving:0,todayOnDuty:0}:d));
+
+  return(
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-bold text-slate-100" style={{fontFamily:"Syne,sans-serif"}}>Driver Roster <span className="text-slate-500 font-normal text-sm">({regular.length} regular)</span></h2>
+        <button onClick={()=>{setModal(true);setEditId(null);}} className="px-4 py-1.5 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 text-white">+ Add Driver</button>
+      </div>
+      <div className="space-y-3">
+        {regular.map(d=>{
+          const h=hos(d);
+          return(
+            <Card key={d.id} className={`border ${!h.ok?"border-red-800/50":""}`}>
+              <div className="flex items-start justify-between mb-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div style={{width:10,height:10,borderRadius:2,background:d.color}}/>
+                  <span className="font-semibold text-slate-200">{d.name}</span>
+                  <Badge color="blue">{d.cdl}</Badge>
+                  <Badge color={d.status==="available"?"green":d.status==="on-duty"?"yellow":"slate"}>{d.status}</Badge>
+                  {!h.ok&&<Badge color="red">⚠ HOS LIMIT</Badge>}
+                </div>
+                <div className="flex gap-1 shrink-0">
+                  <button onClick={()=>startEdit(d)} className="px-2 py-1 rounded text-xs bg-slate-700 hover:bg-slate-600 text-slate-400">Edit</button>
+                  <button onClick={()=>del(d.id)} className="px-2 py-1 rounded text-xs bg-red-900/30 hover:bg-red-800/40 text-red-400">Del</button>
+                </div>
+              </div>
+              {d.phone&&<div className="text-xs text-slate-500">{d.phone}</div>}
+              <div className="text-xs text-slate-600 mb-2">📍 {d.currentCity||d.homeCity||"Location not set"}</div>
+              <div className="space-y-1.5 mb-3">
+                <div><div className="flex justify-between text-xs text-slate-400 mb-0.5"><span>Today driving</span><span>{fh(d.todayDriving||0)} / 11h</span></div><HOSBar value={d.todayDriving||0} max={11} color={d.color}/></div>
+                <div><div className="flex justify-between text-xs text-slate-400 mb-0.5"><span>Today on-duty</span><span>{fh(d.todayOnDuty||0)} / 14h</span></div><HOSBar value={d.todayOnDuty||0} max={14} color={d.color}/></div>
+                <div><div className="flex justify-between text-xs text-slate-400 mb-0.5"><span>Weekly driving</span><span>{fh(d.weeklyDriving||0)} / 60h</span></div><HOSBar value={d.weeklyDriving||0} max={60} color={d.color}/></div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-700/40">
+                <select value={logM.dId===d.id?logM.type:"driving"} onClick={()=>setLogM(p=>({...p,dId:d.id}))} onChange={e=>setLogM(p=>({...p,dId:d.id,type:e.target.value}))} className="bg-slate-700 border border-slate-600 rounded-lg px-2 py-1 text-xs text-slate-300">
+                  <option value="driving">Driving</option><option value="onduty">On-Duty (non-drive)</option>
+                </select>
+                <input type="number" min="0.5" max="11" step="0.5" defaultValue="1" onClick={()=>setLogM(p=>({...p,dId:d.id}))} onChange={e=>setLogM(p=>({...p,dId:d.id,hours:+e.target.value}))} className="w-16 bg-slate-700 border border-slate-600 rounded-lg px-2 py-1 text-xs text-slate-300"/>
+                <button onClick={()=>logHours(d.id)} className="px-3 py-1 rounded-lg text-xs bg-slate-600 hover:bg-slate-500 text-slate-200">Log</button>
+                <button onClick={()=>resetDay(d.id)} className="px-3 py-1 rounded-lg text-xs bg-slate-700 hover:bg-slate-600 text-slate-400">Reset Day</button>
+                <button onClick={()=>resetWeek(d.id)} className="px-3 py-1 rounded-lg text-xs bg-slate-700 hover:bg-slate-600 text-amber-400">34h Restart</button>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+      {modal&&<Modal title={editId?"Edit Driver":"Add Driver"} onClose={()=>setModal(false)}>
+        <div className="space-y-3">
+          <Inp label="Full Name" value={form.name} onChange={v=>setForm(p=>({...p,name:v}))} placeholder="Driver name"/>
+          <div className="grid grid-cols-2 gap-3">
+            <Sel label="Role" value={form.role} onChange={v=>setForm(p=>({...p,role:v}))} options={[["regular","Regular Driver"],["senior","Senior Floater"]]}/>
+            <Sel label="CDL Class" value={form.cdl} onChange={v=>setForm(p=>({...p,cdl:v}))} options={[["CDL-A","CDL-A"],["CDL-B","CDL-B"],["CDL-C","CDL-C"]]}/>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Inp label="Phone" value={form.phone} onChange={v=>setForm(p=>({...p,phone:v}))} placeholder="555-555-5555"/>
+            <div><label className="text-xs text-slate-400 block mb-1">Color</label><div className="flex flex-wrap gap-1">{DR_COLORS.map(c=><button key={c} onClick={()=>setForm(p=>({...p,color:c}))} style={{width:20,height:20,borderRadius:4,background:c,border:form.color===c?"2px solid white":"2px solid transparent"}}/>)}</div></div>
+          </div>
+          <Inp label="Current Location (City, State)" value={form.currentCity||""} onChange={v=>setForm(p=>({...p,currentCity:v}))} placeholder="e.g. Dallas, TX"/>
+          <div className="grid grid-cols-2 gap-3">
+            <Inp label="Current Lat" type="number" step="0.001" value={form.currentLat||""} onChange={v=>setForm(p=>({...p,currentLat:+v,homeLat:p.homeLat||(+v)}))} placeholder="39.5"/>
+            <Inp label="Current Lng" type="number" step="0.001" value={form.currentLng||""} onChange={v=>setForm(p=>({...p,currentLng:+v,homeLng:p.homeLng||(+v)}))} placeholder="-98.35"/>
+          </div>
+          <div className="text-xs text-slate-500 bg-slate-700/30 rounded-lg px-3 py-2">💡 Current location = where driver finished their last assignment. This drives the optimizer.</div>
+          <div className="flex gap-2 pt-1">
+            <button onClick={save} className="flex-1 py-2 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 text-white">Save</button>
+            <button onClick={()=>setModal(false)} className="px-4 py-2 rounded-lg text-sm bg-slate-700 text-slate-300">Cancel</button>
+          </div>
+        </div>
+      </Modal>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// TIME CARDS
+// ═══════════════════════════════════════════════════════════════════════════════
+function TimeCardView({drivers,setDrivers}){
+  const [selD,setSelD]=useState(drivers[0]?.id||null);
+  const [selDay,setSelDay]=useState(0);
+  const [modal,setModal]=useState(false);
+  const [form,setForm]=useState({role:"driving",hours:"",startTime:"08:00",notes:""});
+  const drv=drivers.find(d=>d.id===selD);
+  const dk=String(selDay);
+  const entries=(drv?.timeCards||{})[dk]||[];
+
+  const recompute=cards=>{
+    const all=Object.values(cards).flat();
+    return{
+      weeklyDriving:all.filter(e=>e.role==="driving").reduce((s,e)=>s+e.hours,0),
+      weeklyOnDuty:all.reduce((s,e)=>s+e.hours,0),
+      todayDriving:(cards[dk]||[]).filter(e=>e.role==="driving").reduce((s,e)=>s+e.hours,0),
+      todayOnDuty:(cards[dk]||[]).reduce((s,e)=>s+e.hours,0),
+    };
+  };
+  const addEntry=()=>{
+    const h=parseFloat(form.hours);if(!h||h<=0)return;
+    setDrivers(p=>p.map(d=>{
+      if(d.id!==selD)return d;
+      const cards={...(d.timeCards||{})};
+      cards[dk]=[...(cards[dk]||[]),{id:`tc-${Date.now()}`,...form,hours:h}];
+      return{...d,timeCards:cards,...recompute(cards)};
+    }));
+    setModal(false);setForm({role:"driving",hours:"",startTime:"08:00",notes:""});
+  };
+  const del=eid=>setDrivers(p=>p.map(d=>{
+    if(d.id!==selD)return d;
+    const cards={...(d.timeCards||{})};
+    cards[dk]=(cards[dk]||[]).filter(e=>e.id!==eid);
+    return{...d,timeCards:cards,...recompute(cards)};
+  }));
+
+  const summary=drivers.map(d=>{
+    const all=Object.values(d.timeCards||{}).flat();
+    return{...d,drH:all.filter(e=>e.role==="driving").reduce((s,e)=>s+e.hours,0),maH:all.filter(e=>e.role==="medical_assistant").reduce((s,e)=>s+e.hours,0),otH:all.filter(e=>e.role==="other").reduce((s,e)=>s+e.hours,0)};
+  });
+
+  return(
+    <div className="space-y-4">
+      <h2 className="text-base font-bold text-slate-100" style={{fontFamily:"Syne,sans-serif"}}>Time Cards</h2>
+      <div className="text-xs text-slate-500 bg-slate-700/30 border border-slate-700 rounded-lg px-3 py-1.5 inline-block">Driving + MA hours both count toward DOT 14h on-duty window</div>
+      <Card>
+        <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Weekly Summary</div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead><tr className="border-b border-slate-700"><th className="text-left py-2 px-2 text-slate-400">Driver</th><th className="text-center py-2 px-2 text-violet-400">🚐 Drive</th><th className="text-center py-2 px-2 text-cyan-400">🩺 MA</th><th className="text-center py-2 px-2 text-slate-400">Other</th><th className="text-center py-2 px-2 text-slate-300 font-bold">Total</th><th className="text-center py-2 px-2">HOS</th></tr></thead>
+            <tbody>
+              {summary.map(d=>{const h=hos(d);return(
+                <tr key={d.id} onClick={()=>setSelD(d.id)} className={`border-b border-slate-700/30 cursor-pointer hover:bg-slate-700/20 ${selD===d.id?"bg-violet-900/10":""}`}>
+                  <td className="py-2 px-2"><div className="flex items-center gap-1.5"><div style={{width:7,height:7,borderRadius:2,background:d.color}}/><span className="text-slate-200">{d.name}</span>{d.role==="senior"&&<Badge color="gold">Sr</Badge>}</div></td>
+                  <td className="text-center text-violet-300 font-mono py-2 px-2">{fh(d.drH)}</td>
+                  <td className="text-center text-cyan-300 font-mono py-2 px-2">{fh(d.maH)}</td>
+                  <td className="text-center text-slate-400 font-mono py-2 px-2">{fh(d.otH)}</td>
+                  <td className="text-center font-bold font-mono text-slate-200 py-2 px-2">{fh(d.drH+d.maH+d.otH)}</td>
+                  <td className="text-center py-2 px-2"><Badge color={!h.ok?"red":h.warn?"yellow":"green"}>{!h.ok?"LIMIT":h.warn?"WARN":"OK"}</Badge></td>
+                </tr>
+              );})}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      {drv&&(
+        <Card>
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <div style={{width:8,height:8,borderRadius:2,background:drv.color}}/>
+              <span className="font-semibold text-slate-200">{drv.name}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex gap-1">{SHORT_DAYS.map((d,i)=><button key={d} onClick={()=>setSelDay(i)} className={`px-2 py-1 rounded text-xs ${selDay===i?"bg-violet-700 text-white":"bg-slate-700 text-slate-400"}`}>{d}</button>)}</div>
+              <button onClick={()=>setModal(true)} className="px-3 py-1.5 rounded-lg text-xs bg-violet-700 hover:bg-violet-600 text-white">+ Log</button>
+            </div>
+          </div>
+          {entries.length===0
+            ?<div className="text-center py-6 text-slate-600 text-sm border border-dashed border-slate-700 rounded-lg">No entries for {SHORT_DAYS[selDay]}</div>
+            :<div className="space-y-2">
+              {entries.map(e=>(
+                <div key={e.id} className="flex items-center justify-between rounded-lg px-3 py-2 bg-slate-700/40 border border-slate-700/40">
+                  <div>
+                    <div className={`text-xs font-medium ${e.role==="driving"?"text-violet-300":e.role==="medical_assistant"?"text-cyan-300":"text-slate-300"}`}>{e.role==="driving"?"🚐 Driving":e.role==="medical_assistant"?"🩺 Medical Asst":"📋 Other"}</div>
+                    <div className="text-xs text-slate-500">{e.startTime&&`Start ${e.startTime}`}{e.notes&&` · ${e.notes}`}</div>
+                  </div>
+                  <div className="flex items-center gap-3"><span className="font-bold font-mono text-slate-200">{fh(e.hours)}</span><button onClick={()=>del(e.id)} className="text-slate-600 hover:text-red-400 text-xs">✕</button></div>
+                </div>
+              ))}
+              <div className="text-right text-xs text-slate-400 pt-1 border-t border-slate-700/40">Day total: <span className="font-bold font-mono text-slate-200 ml-1">{fh(entries.reduce((s,e)=>s+e.hours,0))}</span></div>
+            </div>
+          }
+        </Card>
+      )}
+      {modal&&<Modal title={`Log Hours — ${drv?.name} · ${DAYS[selDay]}`} onClose={()=>setModal(false)}>
+        <div className="space-y-4">
+          <div>
+            <label className="text-xs text-slate-400 block mb-1.5">Activity</label>
+            <div className="grid grid-cols-3 gap-2">
+              {[["driving","🚐 Driving"],["medical_assistant","🩺 Medical Asst"],["other","📋 Other"]].map(([v,l])=>(
+                <button key={v} onClick={()=>setForm(p=>({...p,role:v}))} className={`py-2 px-2 rounded-lg text-xs border text-center transition-all ${form.role===v?"border-violet-500 bg-violet-900/40 text-violet-300":"border-slate-600 bg-slate-700/40 text-slate-400"}`}>{l}</button>
+              ))}
+            </div>
+            <p className="text-xs text-slate-500 mt-1.5">{form.role==="driving"?"Counts toward 11h driving + 14h on-duty":form.role==="medical_assistant"?"Counts toward 14h on-duty only":"Counts toward 14h on-duty only"}</p>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Inp label="Hours" type="number" min="0.25" max="14" step="0.25" value={form.hours} onChange={v=>setForm(p=>({...p,hours:v}))} placeholder="0.0"/>
+            <Inp label="Start Time" type="time" value={form.startTime} onChange={v=>setForm(p=>({...p,startTime:v}))}/>
+          </div>
+          <Inp label="Notes" value={form.notes} onChange={v=>setForm(p=>({...p,notes:v}))} placeholder="e.g. Clinic C4 screenings"/>
+          <div className="flex gap-2"><button onClick={addEntry} className="flex-1 py-2 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 text-white">Save</button><button onClick={()=>setModal(false)} className="px-4 py-2 rounded-lg text-sm bg-slate-700 text-slate-300">Cancel</button></div>
+        </div>
+      </Modal>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PTO VIEW
+// ═══════════════════════════════════════════════════════════════════════════════
+function PTOView({drivers,pto,setPTO}){
+  const [show,setShow]=useState(false);
+  const [form,setForm]=useState({driverId:drivers[0]?.id||"",days:[],reason:"",status:"pending",type:"pto"});
+  const tog=i=>setForm(p=>({...p,days:p.days.includes(i)?p.days.filter(d=>d!==i):[...p.days,i].sort()}));
+  const submit=()=>{
+    if(!form.driverId||form.days.length===0)return;
+    setPTO(p=>({...p,[form.driverId]:[...(p[form.driverId]||[]),{id:`pto-${Date.now()}`,...form}]}));
+    setShow(false);setForm({driverId:drivers[0]?.id||"",days:[],reason:"",status:"pending",type:"pto"});
+  };
+  const upd=(dId,rId,status)=>setPTO(p=>({...p,[dId]:(p[dId]||[]).map(r=>r.id===rId?{...r,status}:r)}));
+  const del=(dId,rId)=>setPTO(p=>({...p,[dId]:(p[dId]||[]).filter(r=>r.id!==rId)}));
+  const all=drivers.flatMap(d=>(pto[d.id]||[]).map(r=>({...r,driver:d})));
+  const tLabel=t=>({pto:"PTO",sick:"Sick",personal:"Personal",training:"Training"}[t]||t);
+  const tColor=t=>({pto:"blue",sick:"red",personal:"purple",training:"yellow"}[t]||"slate");
+
+  return(
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-bold text-slate-100" style={{fontFamily:"Syne,sans-serif"}}>PTO & Leave</h2>
+        <button onClick={()=>setShow(v=>!v)} className="px-4 py-1.5 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 text-white">+ New Request</button>
+      </div>
+      <Card>
+        <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Week Availability</div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead><tr className="border-b border-slate-700"><th className="text-left text-slate-400 py-2 px-2 min-w-[110px]">Driver</th>{SHORT_DAYS.map(d=><th key={d} className="text-center text-slate-400 py-2 px-1">{d}</th>)}</tr></thead>
+            <tbody>
+              {drivers.map(d=>{const h=hos(d);return(
+                <tr key={d.id} className="border-b border-slate-700/30">
+                  <td className="py-2 px-2"><div className="flex items-center gap-1.5"><div style={{width:6,height:6,borderRadius:2,background:d.color}}/><span className="text-slate-300">{d.name}</span>{d.role==="senior"&&<Badge color="gold">Sr</Badge>}</div></td>
+                  {DAYS.map((_,i)=>{const onP=isPTO(d,pto,i);const req=(pto[d.id]||[]).find(r=>r.days.includes(i)&&r.status==="approved");return(
+                    <td key={i} className="py-2 px-1 text-center">
+                      {onP?<div className={`rounded py-0.5 text-xs font-medium ${req?.type==="sick"?"bg-red-900/40 text-red-300":"bg-sky-900/40 text-sky-300"}`}>{tLabel(req?.type||"pto").slice(0,3)}</div>
+                        :!h.ok?<div className="rounded py-0.5 text-xs bg-red-900/30 text-red-400">HOS</div>
+                        :<div className="rounded py-0.5 text-xs bg-emerald-900/30 text-emerald-400">✓</div>}
+                    </td>
+                  );})}
+                </tr>
+              );})}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      {show&&<Card className="border-violet-700/50">
+        <div className="text-sm font-semibold text-slate-300 mb-3">New Leave Request</div>
+        <div className="grid grid-cols-2 gap-3 mb-3">
+          <Sel label="Driver" value={form.driverId} onChange={v=>setForm(p=>({...p,driverId:v}))} options={drivers.map(d=>[d.id,d.name])}/>
+          <Sel label="Type" value={form.type} onChange={v=>setForm(p=>({...p,type:v}))} options={[["pto","PTO"],["sick","Sick Leave"],["personal","Personal"],["training","Training"]]}/>
+        </div>
+        <div className="mb-3"><label className="text-xs text-slate-400 block mb-1.5">Days</label><div className="flex gap-2">{SHORT_DAYS.map((d,i)=><button key={d} onClick={()=>tog(i)} className={`flex-1 py-2 rounded-lg text-xs border ${form.days.includes(i)?"border-violet-500 bg-violet-900/40 text-violet-300":"border-slate-600 bg-slate-700/40 text-slate-400"}`}>{d}</button>)}</div></div>
+        <Inp label="Reason (optional)" value={form.reason} onChange={v=>setForm(p=>({...p,reason:v}))} placeholder="Optional"/>
+        <div className="flex gap-2 mt-3"><button onClick={submit} className="flex-1 py-2 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 text-white">Submit</button><button onClick={()=>setShow(false)} className="px-4 py-2 rounded-lg text-sm bg-slate-700 text-slate-300">Cancel</button></div>
+      </Card>}
+      {all.filter(r=>r.status==="pending").length>0&&<div>
+        <div className="text-xs font-semibold text-amber-400 uppercase tracking-wider mb-2">⏳ Pending</div>
+        <div className="space-y-2">{all.filter(r=>r.status==="pending").map(r=>(
+          <Card key={r.id} className="border-amber-800/40 py-3">
+            <div className="flex items-start justify-between">
+              <div><div className="flex items-center gap-2 mb-1"><span className="font-medium text-slate-200">{r.driver.name}</span><Badge color={tColor(r.type)}>{tLabel(r.type)}</Badge></div><div className="text-xs text-slate-400">{r.days.map(d=>SHORT_DAYS[d]).join(", ")}{r.reason&&` · "${r.reason}"`}</div></div>
+              <div className="flex gap-2"><button onClick={()=>upd(r.driverId,r.id,"approved")} className="px-3 py-1 rounded-lg text-xs bg-emerald-800/60 hover:bg-emerald-700 text-emerald-300">Approve</button><button onClick={()=>upd(r.driverId,r.id,"denied")} className="px-3 py-1 rounded-lg text-xs bg-red-900/40 hover:bg-red-800 text-red-300">Deny</button></div>
+            </div>
+          </Card>
+        ))}</div>
+      </div>}
+      {all.filter(r=>r.status==="approved").length>0&&<div>
+        <div className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-2">✓ Approved</div>
+        <div className="space-y-1.5">{all.filter(r=>r.status==="approved").map(r=>(
+          <div key={r.id} className="flex items-center justify-between px-4 py-2 bg-slate-800/40 border border-emerald-900/30 rounded-lg">
+            <div className="flex items-center gap-2 flex-wrap"><span className="text-sm text-slate-300">{r.driver.name}</span><Badge color={tColor(r.type)}>{tLabel(r.type)}</Badge><span className="text-xs text-slate-500">{r.days.map(d=>SHORT_DAYS[d]).join(", ")}</span></div>
+            <button onClick={()=>del(r.driverId,r.id)} className="text-slate-600 hover:text-red-400 text-xs">✕</button>
+          </div>
+        ))}</div>
+      </div>}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// MAP / ROUTES VIEW
+// ═══════════════════════════════════════════════════════════════════════════════
+async function aiOptimize({units,clinics,drivers,days,pto}){
+  const avail=days.map((_,i)=>drivers.filter(d=>hos(d).ok&&!isPTO(d,pto,i)));
+  const prompt=`You are a medical fleet optimizer. Return ONLY valid JSON, no markdown.
+UNITS: ${JSON.stringify(units.map(u=>({id:u.id,name:u.name,lat:u.lat,lng:u.lng,status:u.status})))}
+CLINICS: ${JSON.stringify(clinics.map(c=>({id:c.id,name:c.name,lat:c.lat,lng:c.lng,serviceHours:c.serviceTime,open:c.hoursOpen,close:c.hoursClose})))}
+DRIVERS: ${JSON.stringify(drivers.map(d=>({id:d.id,name:d.name,cdl:d.cdl,weeklyDriving:d.weeklyDriving||0,todayDriving:d.todayDriving||0,role:d.role})))}
+AVAILABLE BY DAY: ${JSON.stringify(avail.map((ds,i)=>({day:DAYS[i],driverIds:ds.map(d=>d.id)})))}
+DOT: 11h driving/day, 14h on-duty, 60h/week. Senior floaters can fill any gap.
+Minimize total miles. Carry-forward unit positions within each day.
+JSON: {"assignments":[{"day":0,"clinicId":"","unitId":"","driverId":"","estimatedMiles":0,"scheduledArrival":"HH:MM","notes":""}],"summary":"","warnings":[],"totalMiles":0}`;
+  const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:3000,system:"Fleet optimizer. JSON only.",messages:[{role:"user",content:prompt}]})});
+  const data=await r.json();
+  return JSON.parse((data.content?.map(b=>b.text||"").join("")||"").replace(/```json|```/g,"").trim());
+}
+
+function MapView({units,clinics,drivers,assignments,setAssignments,pto}){
+  const [day,setDay]=useState(0);
+  const [loading,setLoading]=useState(false);
+  const [result,setResult]=useState(null);
+  const [err,setErr]=useState(null);
+  const [optDays,setOptDays]=useState([0,1,2,3,4]);
+  const [selClinic,setSelClinic]=useState(null);
+  const [mu,setMu]=useState("");const [md,setMd]=useState("");
+  const da=assignments.filter(a=>a.day===day);
+  const avail=drivers.filter(d=>hos(d).ok&&!isPTO(d,pto,day));
+
+  const runAI=async()=>{
+    setLoading(true);setErr(null);setResult(null);
+    try{const r=await aiOptimize({units,clinics,drivers,days:optDays.map(d=>DAYS[d]),pto});
+      setResult(r);setAssignments(p=>[...p.filter(a=>!optDays.includes(a.day)),...r.assignments]);}
+    catch(e){setErr("AI failed: "+e.message);}
+    setLoading(false);
+  };
+  const manAssign=()=>{
+    if(!selClinic||!mu)return;
+    const u=units.find(x=>x.id===mu);
+    const miles=u?mi(hkm(u.lat,u.lng,selClinic.lat,selClinic.lng)):0;
+    setAssignments(p=>[...p.filter(a=>!(a.clinicId===selClinic.id&&a.day===day)),{clinicId:selClinic.id,unitId:mu,driverId:md||null,day,estimatedMiles:miles.toFixed(1),notes:"Manual"}]);
+    setSelClinic(null);setMu("");setMd("");
+  };
+
+  return(
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {SHORT_DAYS.map((d,i)=>{const ptoN=drivers.filter(x=>isPTO(x,pto,i)).length;return(
+          <button key={d} onClick={()=>setDay(i)} className={`relative px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${day===i?"bg-violet-700 text-white":"bg-slate-700 text-slate-400 hover:bg-slate-600"}`}>
+            {d}{assignments.filter(a=>a.day===i).length>0&&<span className="ml-1 opacity-60">·{assignments.filter(a=>a.day===i).length}</span>}
+            {ptoN>0&&<span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-amber-500 text-white rounded-full text-xs flex items-center justify-center font-bold">{ptoN}</span>}
+          </button>
+        );})}
+        <div className="ml-auto flex items-center gap-2 flex-wrap">
+          {loading&&<div className="flex items-center gap-1.5 text-xs text-slate-400"><div className="w-3.5 h-3.5 border-2 border-violet-500 border-t-transparent rounded-full animate-spin"/>Optimizing…</div>}
+          <div className="flex items-center gap-1 bg-slate-700 rounded-lg p-1 text-xs">
+            {SHORT_DAYS.map((d,i)=><button key={d} onClick={()=>setOptDays(p=>p.includes(i)?p.filter(x=>x!==i):[...p,i].sort())} className={`px-2 py-0.5 rounded ${optDays.includes(i)?"bg-violet-600 text-white":"text-slate-400"}`}>{d}</button>)}
+          </div>
+          <button onClick={runAI} disabled={loading} className="px-4 py-1.5 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 disabled:opacity-50 text-white">✦ AI Optimize</button>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5 text-xs">
+        {avail.map(d=><Badge key={d.id} color="green">{d.name}{d.role==="senior"?" ★":""}</Badge>)}
+        {drivers.filter(d=>isPTO(d,pto,day)).map(d=><Badge key={d.id} color="yellow">{d.name} (PTO)</Badge>)}
+        {drivers.filter(d=>!hos(d).ok).map(d=><Badge key={d.id} color="red">{d.name} (HOS)</Badge>)}
+      </div>
+      {err&&<div className="bg-red-900/20 border border-red-700 rounded-xl px-4 py-2 text-sm text-red-300">{err}</div>}
+      {result&&<Card className="border-violet-700/40 py-3"><div className="flex justify-between text-sm mb-1"><span className="font-semibold text-violet-300">✦ Optimized</span><span className="text-slate-400 font-mono">{result.totalMiles?.toFixed(0)}mi total</span></div><p className="text-xs text-slate-300">{result.summary}</p>{result.warnings?.map((w,i)=><div key={i} className="text-xs text-amber-300 flex gap-1 mt-1"><span>⚠</span><span>{w}</span></div>)}</Card>}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2" style={{height:"440px"}}><FleetMap units={units} clinics={clinics} assignments={assignments} day={day} onClinic={setSelClinic} drivers={drivers}/></div>
+        <div className="flex flex-col gap-3 overflow-y-auto" style={{maxHeight:"440px"}}>
+          {selClinic&&<Card className="border-sky-700/50">
+            <div className="flex items-start justify-between mb-2"><div><p className="text-sm font-semibold text-sky-300">{selClinic.name}</p><p className="text-xs text-slate-500">{selClinic.address||""}</p></div><button onClick={()=>setSelClinic(null)} className="text-slate-500">✕</button></div>
+            <div className="space-y-2">
+              <Sel label="Unit" value={mu} onChange={setMu} options={[["","— Unit —"],...units.map((u,i)=>[u.id,`${u.name} · ${mi(hkm(u.lat,u.lng,selClinic.lat,selClinic.lng)).toFixed(1)}mi`])]}/>
+              <Sel label="Driver" value={md} onChange={setMd} options={[["","— Driver —"],...avail.map(d=>[d.id,`${d.name}${d.role==="senior"?" ★":""} (${fh(hos(d).drivingLeft)})`])]}/>
+              <button onClick={manAssign} disabled={!mu} className="w-full py-1.5 rounded-lg text-xs bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white">Assign</button>
+            </div>
+          </Card>}
+          <Card>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">{SHORT_DAYS[day]} ({da.length})</div>
+            {da.length===0?<p className="text-xs text-slate-600 text-center py-4">No assignments yet</p>:<div className="space-y-1.5">
+              {da.map(a=>{const u=units.find(x=>x.id===a.unitId),cl=clinics.find(x=>x.id===a.clinicId),dr=drivers.find(x=>x.id===a.driverId),ui=units.findIndex(x=>x.id===a.unitId),col=UNIT_COLORS[ui%UNIT_COLORS.length];
+                return(<div key={a.clinicId} className="rounded-lg px-3 py-2 bg-slate-700/30 border border-slate-700/40">
+                  <div className="flex items-start justify-between">
+                    <div><div className="flex items-center gap-1.5"><div style={{width:6,height:6,borderRadius:2,background:col}}/><span className="text-xs font-medium text-slate-200">{cl?.name}</span></div>
+                    <div className="text-xs text-slate-500">{u?.name}{dr?` · ${dr.name}`:""}{dr?.role==="senior"?" ★":""}</div>
+                    {a.scheduledArrival&&<div className="text-xs text-slate-600 font-mono">ETA {a.scheduledArrival} · {a.estimatedMiles}mi</div>}</div>
+                    <button onClick={()=>setAssignments(p=>p.filter(x=>!(x.clinicId===a.clinicId&&x.day===day)))} className="text-slate-600 hover:text-red-400 text-xs ml-2">✕</button>
+                  </div>
+                </div>);
+              })}
+            </div>}
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SCHEDULE VIEW
+// ═══════════════════════════════════════════════════════════════════════════════
+function ScheduleView({drivers,units,clinics,assignments,pto}){
+  const regular=drivers.filter(d=>d.role==="regular");
+  const senior=drivers.filter(d=>d.role==="senior");
+  const Row=({drv})=>{
+    const h=hos(drv);
+    return(
+      <tr className="border-b border-slate-700/30 hover:bg-slate-800/20">
+        <td className="px-3 py-2">
+          <div className="flex items-center gap-1.5"><div style={{width:7,height:7,borderRadius:2,background:drv.color}}/><span className="font-medium text-slate-200 text-xs">{drv.name}</span></div>
+          <div className="text-xs text-slate-600">{drv.cdl}</div>
+          <Badge color={!h.ok?"red":h.warn?"yellow":"green"}>{!h.ok?"HOS":h.warn?"WARN":"OK"}</Badge>
+        </td>
+        {DAYS.map((_,di)=>{
+          const onP=isPTO(drv,pto,di);
+          const da=assignments.filter(a=>a.day===di&&a.driverId===drv.id);
+          const trainToday=drv.role==="senior"?(drv.trainingLog||[]).filter(t=>t.day===di):[];
+          const maintToday=drv.role==="senior"?(drv.maintenanceLog||[]).filter(t=>t.day===di):[];
+          return(
+            <td key={di} className="px-1.5 py-2 align-top">
+              {(()=>{
+                const depSched=drv.deploymentSchedule;
+                const depDayType=depSched?depSched[di]:null;
+                const depCol=depDayType?DAY_TYPE_COLOR[depDayType]:null;
+                if(onP) return <div className="rounded px-2 py-1 bg-sky-900/30 border border-sky-800/30 text-xs text-sky-300 text-center">PTO</div>;
+                if(depDayType&&isFMCSAOffDuty(depDayType)) return(
+                  <div className="rounded px-2 py-1 text-center border text-xs" style={{background:"#0f172a",borderColor:"#334155",color:"#64748b"}}>
+                    <div>✈</div><div style={{fontSize:"9px"}}>Off-Duty</div>
+                    <div style={{fontSize:"9px",color:"#1e3a5f"}}>FMCSA §395.1</div>
+                  </div>
+                );
+                if(depDayType&&(depDayType==="drive_out"||depDayType==="drive_home")) return(
+                  <div className="rounded px-2 py-1 text-center border text-xs" style={{background:"#05966911",borderColor:"#05996944",color:"#6ee7b7"}}>
+                    <div>🚗</div><div style={{fontSize:"9px"}}>Drive</div>
+                  </div>
+                );
+                return <>
+                :<>
+                  {da.map(a=>{const cl=clinics.find(c=>c.id===a.clinicId),un=units.find(u=>u.id===a.unitId),ui=units.findIndex(u=>u.id===a.unitId),col=UNIT_COLORS[ui%UNIT_COLORS.length];
+                    return(<div key={a.clinicId} className="mb-1 rounded px-1.5 py-1 border text-xs" style={{borderColor:col+"44",background:col+"0d"}}>
+                      <div style={{color:col}} className="font-medium truncate max-w-[95px]">{cl?.name}</div>
+                      <div className="text-slate-400 text-xs">{un?.name}</div>
+                    </div>);
+                  })}
+                  {trainToday.map(t=><div key={t.id} className="mb-1 rounded px-1.5 py-1 bg-violet-900/20 border border-violet-800/30 text-xs text-violet-300 truncate">🎓 {t.type}</div>)}
+                  {maintToday.map(t=>{const un=units.find(u=>u.id===t.unitId);return <div key={t.id} className="mb-1 rounded px-1.5 py-1 bg-emerald-900/20 border border-emerald-800/30 text-xs text-emerald-300 truncate">🔧 {un?.name}</div>;})}
+                  {da.length===0&&trainToday.length===0&&maintToday.length===0&&<span className="text-slate-700 text-xs">—</span>}
+                </>
+              ;})()}
+            </td>
+          );
+        })}
+      </tr>
+    );
+  };
+
+  return(
+    <div className="space-y-4">
+      <h2 className="text-base font-bold text-slate-100" style={{fontFamily:"Syne,sans-serif"}}>Weekly Schedule</h2>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="border-b border-slate-700">
+              <th className="text-left text-slate-400 px-3 py-2 min-w-[120px]">Driver</th>
+              {SHORT_DAYS.map(d=><th key={d} className="text-center text-slate-400 px-2 py-2 min-w-[100px]">{d}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {regular.length>0&&<tr><td colSpan={8} className="px-3 pt-3 pb-1 text-xs font-bold text-slate-500 uppercase tracking-wider">Regular Drivers</td></tr>}
+            {regular.map(d=><Row key={d.id} drv={d}/>)}
+            {senior.length>0&&<tr><td colSpan={8} className="px-3 pt-4 pb-1 text-xs font-bold text-amber-600 uppercase tracking-wider">★ Senior Floaters</td></tr>}
+            {senior.map(d=><Row key={d.id} drv={d}/>)}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+function Dashboard({units,clinics,drivers,assignments,pto}){
+  const regular=drivers.filter(d=>d.role==="regular");
+  const senior=drivers.filter(d=>d.role==="senior");
+  const totalMiles=assignments.reduce((s,a)=>s+(parseFloat(a.estimatedMiles)||0),0);
+  const hosViol=drivers.filter(d=>!hos(d).ok);
+  const hosWarn=drivers.filter(d=>{const h=hos(d);return h.ok&&h.warn;});
+  const unassigned=assignments.filter(a=>!a.driverId);
+  const pendPTO=drivers.flatMap(d=>(pto[d.id]||[]).filter(r=>r.status==="pending")).length;
+  const weeklyClinicH=clinics.reduce((s,c)=>s+c.serviceTime*5,0);
+  const gap=Math.ceil(weeklyClinicH/40)-regular.length;
+  const travelDayDrivers=drivers.filter(d=>d.deploymentSchedule&&d.deploymentSchedule.some(t=>isFMCSAOffDuty(t)));
+  const deployedDrivers=drivers.filter(d=>d.assignedUnitId);
+
+  return(
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {[{label:"Regular Drivers",value:`${regular.length}`,sub:`+ ${senior.length} floaters`,icon:"👤",color:"text-violet-400"},
+          {label:"Units",value:units.filter(u=>u.status==="available").length,sub:`of ${units.length} available`,icon:"🚐",color:"text-emerald-400"},
+          {label:"Week Assignments",value:assignments.length,sub:`${totalMiles.toFixed(0)} est. miles`,icon:"📍",color:"text-sky-400"},
+          {label:"Deployed Drivers",value:deployedDrivers.length,sub:travelDayDrivers.length>0?`${travelDayDrivers.length} with travel days`:"",icon:"✈",color:"text-cyan-400"},
+          {label:"Est. Staffing Gap",value:gap>0?`+${gap}`:gap===0?"Staffed":"Surplus",sub:gap>0?"drivers needed":"",icon:"📊",color:gap>0?"text-red-400":"text-emerald-400"},
+        ].map(s=>(
+          <Card key={s.label} className="text-center py-3">
+            <div className="text-2xl mb-1">{s.icon}</div>
+            <div className={`text-2xl font-bold font-mono ${s.color}`}>{s.value}</div>
+            <div className="text-xs text-slate-500 mt-0.5">{s.label}</div>
+            {s.sub&&<div className="text-xs text-slate-600">{s.sub}</div>}
+          </Card>
+        ))}
+      </div>
+      <div className="space-y-2">
+        {hosViol.map(d=><div key={d.id} className="bg-red-900/20 border border-red-800/50 rounded-xl px-4 py-2.5 flex items-center gap-2"><span>🚨</span><span className="text-sm text-red-300"><b>{d.name}</b> — HOS limit: {hos(d).reason}</span></div>)}
+        {hosWarn.map(d=><div key={d.id} className="bg-amber-900/15 border border-amber-800/40 rounded-xl px-4 py-2.5 flex items-center gap-2"><span>⚠️</span><span className="text-sm text-amber-300"><b>{d.name}</b> — {fh(hos(d).drivingLeft)} driving left today</span></div>)}
+        {unassigned.length>0&&<div className="bg-slate-700/20 border border-slate-600/40 rounded-xl px-4 py-2.5 flex items-center gap-2"><span>📋</span><span className="text-sm text-slate-300"><b>{unassigned.length}</b> route{unassigned.length!==1?"s":""} without driver</span></div>}
+        {gap>0&&<div className="bg-orange-900/15 border border-orange-800/40 rounded-xl px-4 py-2.5 flex items-center gap-2"><span>📊</span><span className="text-sm text-orange-300">Estimated <b>{gap} additional driver{gap!==1?"s":""}</b> needed based on clinic load</span></div>}
+        {pendPTO>0&&<div className="bg-sky-900/15 border border-sky-800/40 rounded-xl px-4 py-2.5 flex items-center gap-2"><span>📅</span><span className="text-sm text-sky-300"><b>{pendPTO}</b> PTO request{pendPTO!==1?"s":""} pending approval</span></div>}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">HOS Snapshot</div>
+          <div className="space-y-3">
+            {drivers.map(d=>{const h=hos(d);return(
+              <div key={d.id}>
+                <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center gap-1.5"><div style={{width:7,height:7,borderRadius:2,background:d.color}}/><span className="text-xs text-slate-300">{d.name}</span>{d.role==="senior"&&<Badge color="gold">Sr</Badge>}</div>
+                  <Badge color={!h.ok?"red":h.warn?"yellow":"green"}>{!h.ok?"LIMIT":h.warn?"WARN":`${fh(h.drivingLeft)} left`}</Badge>
+                </div>
+                <HOSBar value={d.todayDriving||0} max={DOT_HOS.maxDrivingPerDay} color={d.color}/>
+              </div>
+            );})}
+          </div>
+        </Card>
+        <Card>
+          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Fleet Status</div>
+          <div className="space-y-2">
+            {units.map((u,i)=>{const col=UNIT_COLORS[i%UNIT_COLORS.length];return(
+              <div key={u.id} className="flex items-center justify-between py-2 border-b border-slate-700/30 last:border-0">
+                <div className="flex items-center gap-2"><div style={{width:8,height:8,borderRadius:2,background:col}}/><div><div className="text-sm text-slate-200">{u.name}</div><div className="text-xs text-slate-500">{u.type}</div></div></div>
+                <div className="text-right"><Badge color={u.status==="available"?"green":u.status==="on-route"?"blue":"yellow"}>{u.status}</Badge><div className="text-xs text-slate-600 mt-0.5">{assignments.filter(a=>a.unitId===u.id).length} assignments</div></div>
+              </div>
+            );})}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DEPLOYMENT SCHEDULER — per-driver deployment block builder with shift timeline
+// ═══════════════════════════════════════════════════════════════════════════════
+function DeploymentScheduler({driver, units, onUpdate, onClose}){
+  const [flyOutDay,setFlyOutDay]=useState(driver.deploymentFlyOutDay??0);
+  const [workDays,setWorkDays]=useState(driver.deploymentWorkDays??5);
+  const [travelModeState,setTravelModeState]=useState(driver.deploymentTravelMode??"fly");
+  const [assignedUnit,setAssignedUnit]=useState(driver.assignedUnitId??"");
+  // Per-day shift definitions: clockIn, drivingHours, onDutyHours
+  const [shiftDefs,setShiftDefs]=useState(driver.shiftDefs||[]);
+
+  const schedule=buildDeploymentSchedule(flyOutDay,workDays,travelModeState);
+  const unit=units.find(u=>u.id===assignedUnit);
+  const unitMiles=unit?Math.round(mi(hkm(driver.currentLat,driver.currentLng,unit.lat,unit.lng))):0;
+  const autoMode=unit?(unitMiles>=DRIVE_THRESHOLD_MI?"fly":"drive"):travelModeState;
+
+  const {timeline,violations,warnings}=buildShiftTimeline(schedule,shiftDefs);
+  const hosInfo=computeDeploymentHOS(driver,schedule,shiftDefs);
+  const {violations:allViolations}=validateDeployment(driver,schedule,shiftDefs);
+
+  const updateShiftDef=(dayIdx,field,val)=>{
+    setShiftDefs(prev=>{
+      const existing=prev.find(s=>s.dayIdx===dayIdx);
+      if(existing) return prev.map(s=>s.dayIdx===dayIdx?{...s,[field]:val}:s);
+      return [...prev,{dayIdx,clockIn:"06:00",drivingHours:10,onDutyHours:13,[field]:val}];
+    });
+  };
+  const getShiftDef=(dayIdx)=>shiftDefs.find(s=>s.dayIdx===dayIdx)||{clockIn:"06:00",drivingHours:10,onDutyHours:13};
+
+  const save=()=>{
+    onUpdate({...driver,
+      deploymentSchedule:schedule,deploymentFlyOutDay:flyOutDay,
+      deploymentWorkDays:workDays,deploymentTravelMode:travelModeState,
+      assignedUnitId:assignedUnit||null,shiftDefs,
+      ...(unit?{currentLat:unit.lat,currentLng:unit.lng,
+        currentCity:unit.currentCity||unit.homeBase,lastAssignmentId:unit.id}:{})
+    });
+    onClose();
+  };
+
+  return(
+    <div className="space-y-4">
+      {/* FMCSA notice */}
+      <div className="bg-sky-900/20 border border-sky-700/40 rounded-xl px-4 py-3 text-xs text-sky-300">
+        <div className="font-semibold mb-0.5">📋 FMCSA 49 CFR 395.1(g)(1) · 395.3(a)</div>
+        <div className="text-sky-400 leading-relaxed">Travel days (air): fully off-duty — 0h HOS consumed, 10h reset satisfied on arrival. Work days: 14h on-duty window, 11h driving limit, 10h consecutive off-duty required between shifts.</div>
+      </div>
+
+      {/* Unit + mode */}
+      <div className="grid grid-cols-1 gap-3">
+        <div>
+          <label className="text-xs text-slate-400 block mb-1">Assigned Unit</label>
+          <select value={assignedUnit} onChange={e=>setAssignedUnit(e.target.value)}
+            className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200">
+            <option value="">— Select Unit —</option>
+            {units.map(u=>{const d=Math.round(mi(hkm(driver.currentLat,driver.currentLng,u.lat,u.lng)));const m=d>=DRIVE_THRESHOLD_MI?"✈ Fly":"🚗 Drive";return <option key={u.id} value={u.id}>{u.name} — {u.currentCity||u.homeBase} ({d.toLocaleString()}mi · {m})</option>;})}
+          </select>
+          {unit&&<div className="text-xs text-slate-500 mt-1">{unitMiles.toLocaleString()}mi from {driver.currentCity||driver.homeCity||"current location"} · {autoMode==="fly"?"✈ Air — FMCSA off-duty travel":"🚗 Drive — HOS applies"}</div>}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <label className="text-xs text-slate-400 block mb-1">Travel Mode</label>
+            <div className="flex gap-1">
+              {[["fly","✈ Fly"],["drive","🚗 Drive"]].map(([v,l])=>(
+                <button key={v} onClick={()=>setTravelModeState(v)}
+                  className={`flex-1 py-1.5 rounded-lg text-xs border transition-all ${travelModeState===v?"border-violet-500 bg-violet-900/40 text-violet-300":"border-slate-600 bg-slate-700/40 text-slate-400"}`}>{l}</button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="text-xs text-slate-400 block mb-1">Fly-Out Day</label>
+            <select value={flyOutDay} onChange={e=>setFlyOutDay(+e.target.value)}
+              className="w-full bg-slate-700 border border-slate-600 rounded-lg px-2 py-1.5 text-sm text-slate-200">
+              {SHORT_DAYS.map((d,i)=><option key={d} value={i}>{d}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-slate-400 block mb-1">Work Days</label>
+            <select value={workDays} onChange={e=>setWorkDays(+e.target.value)}
+              className="w-full bg-slate-700 border border-slate-600 rounded-lg px-2 py-1.5 text-sm text-slate-200">
+              {[5,6,7,8].map(n=><option key={n} value={n}>{n} days</option>)}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Day-by-day shift editor */}
+      <div>
+        <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Shift Schedule & 10h Off-Duty Enforcement</div>
+        <div className="space-y-1.5">
+          {timeline.map((day,i)=>{
+            const col=DAY_TYPE_COLOR[day.dayType]||DAY_TYPE_COLOR.off;
+            const def=getShiftDef(day.di);
+            const isWork=isWorkDay(day.dayType);
+            const hasViol=allViolations.some(v=>v.di===day.di);
+            return(
+              <div key={i} className="rounded-xl border overflow-hidden" style={{borderColor:hasViol?"#ef4444":col.border}}>
+                <div className="flex items-center gap-3 px-3 py-2" style={{background:col.bg}}>
+                  <div className="text-xs font-bold w-8 shrink-0" style={{color:col.text}}>{SHORT_DAYS[day.di]}</div>
+                  <div className="text-xs font-medium flex-1" style={{color:col.text}}>
+                    {isFMCSAOffDuty(day.dayType)
+                      ? <span>✈ Off-Duty Travel <span style={{color:"#1e3a5f",fontSize:"10px"}}>FMCSA §395.1(g)(1) — 0h HOS · 10h reset satisfied</span></span>
+                      : day.dayType==="drive_out"||day.dayType==="drive_home"
+                      ? "🚗 Drive Day — HOS applies"
+                      : day.dayType==="off" ? "Day Off"
+                      : day.dayType==="pto" ? "PTO"
+                      : isWork ? "⚙️ Work Day" : day.dayType}
+                  </div>
+                  {day.offDutyGapBefore!==null&&isWork&&(
+                    <div className={`text-xs px-2 py-0.5 rounded-full font-mono ${day.offDutyGapBefore>=10?"bg-emerald-900/60 text-emerald-300":"bg-red-900/60 text-red-300"}`}>
+                      {day.offDutyGapBefore>=10?"✓":"⚠"} {day.offDutyGapBefore}h off
+                    </div>
+                  )}
+                  {day.firstShift&&isWork&&(
+                    <div className="text-xs px-2 py-0.5 rounded-full font-mono bg-sky-900/60 text-sky-300">✓ 10h reset</div>
+                  )}
+                </div>
+                {isWork&&(
+                  <div className="px-3 py-2 bg-slate-800/60 grid grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="text-xs text-slate-500 block mb-1">Clock In</label>
+                      <input type="time" value={def.clockIn}
+                        onChange={e=>updateShiftDef(day.di,"clockIn",e.target.value)}
+                        className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-slate-200"/>
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500 block mb-1">Driving Hrs (max 11)</label>
+                      <input type="number" min="0" max="11" step="0.5" value={def.drivingHours}
+                        onChange={e=>updateShiftDef(day.di,"drivingHours",+e.target.value)}
+                        className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-slate-200"/>
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500 block mb-1">On-Duty Hrs (max 14)</label>
+                      <input type="number" min="0" max="14" step="0.5" value={def.onDutyHours}
+                        onChange={e=>updateShiftDef(day.di,"onDutyHours",+e.target.value)}
+                        className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-slate-200"/>
+                    </div>
+                    {day.clockOut&&(
+                      <div className="col-span-3 flex items-center gap-4 text-xs text-slate-500 pt-1 border-t border-slate-700/40">
+                        <span>Clock in: <b className="text-slate-300">{def.clockIn}</b></span>
+                        <span>→</span>
+                        <span>Clock out: <b className="text-slate-300">{day.clockOut}</b></span>
+                        <span>→</span>
+                        <span>Earliest next clock-in: <b className={day.offDutyAfter<10?"text-red-400":"text-emerald-400"}>{decimalToTime((day.di*24+def.clockIn.split(":").reduce((h,m,i)=>i===0?+h:h+ +m/60,0)+def.onDutyHours+10)%24)}</b></span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Violations */}
+      {allViolations.length>0&&(
+        <div className="space-y-2">
+          {allViolations.map((v,i)=>(
+            <div key={i} className="bg-red-900/20 border border-red-800/50 rounded-xl px-4 py-3">
+              <div className="text-xs font-bold text-red-300">🚨 {v.rule}</div>
+              <div className="text-xs text-red-400 mt-0.5">{v.detail}</div>
+              {v.fix&&<div className="text-xs text-emerald-400 mt-1">Fix: {v.fix}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+      {warnings.length>0&&(
+        <div className="space-y-1">
+          {warnings.map((w,i)=><div key={i} className="text-xs text-amber-300 flex gap-1.5 bg-amber-900/10 border border-amber-800/30 rounded-lg px-3 py-2"><span>⚠</span><span>{w.msg}</span></div>)}
+        </div>
+      )}
+
+      {/* HOS summary */}
+      <div className="bg-slate-700/30 border border-slate-700 rounded-xl p-3">
+        <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">HOS Summary for Deployment</div>
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
+          <div className="flex justify-between"><span className="text-slate-400">Work days</span><span className="font-mono text-slate-200">{hosInfo.workDaysScheduled}</span></div>
+          <div className="flex justify-between"><span className="text-slate-400">Travel days (off-duty)</span><span className="font-mono text-sky-300">{hosInfo.travelDaysOffDuty}</span></div>
+          <div className="flex justify-between"><span className="text-slate-400">60h remaining now</span><span className="font-mono text-slate-200">{hosInfo.remaining60h?.toFixed(0)}h</span></div>
+          <div className="flex justify-between"><span className="text-slate-400">Projected weekly total</span><span className={`font-mono ${(hosInfo.projectedWeeklyDriving||0)>60?"text-red-400":(hosInfo.projectedWeeklyDriving||0)>50?"text-amber-400":"text-emerald-400"}`}>{hosInfo.projectedWeeklyDriving}h</span></div>
+        </div>
+        {hosInfo.fmcsaNote&&<div className="text-xs text-sky-400 mt-2 pt-2 border-t border-slate-700">✓ {hosInfo.fmcsaNote}</div>}
+        {!hosInfo.hosOkForDeployment&&<div className="text-xs text-red-400 mt-1">⚠ Exceeds 60h/7-day limit — shorten deployment or reset cycle</div>}
+      </div>
+
+      <div className="flex gap-2">
+        <button onClick={save} disabled={allViolations.length>0}
+          className="flex-1 py-2 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium">
+          {allViolations.length>0?"Fix violations to save":"Save Deployment"}
+        </button>
+        <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm bg-slate-700 text-slate-300">Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DRIVER-UNIT MATCHER VIEW (national optimizer)
+// ═══════════════════════════════════════════════════════════════════════════════
+function MatcherView({units,drivers,assignments,setDrivers,pto}){
+  const [loading,setLoading]=useState(false);
+  const [result,setResult]=useState(null);
+  const [err,setErr]=useState(null);
+  const [selUnit,setSelUnit]=useState(null);
+  const [deployModal,setDeployModal]=useState(null); // driver being scheduled
+  const [weekLabel,setWeekLabel]=useState(()=>{
+    const d=new Date(),mon=new Date(d);
+    mon.setDate(d.getDate()-(d.getDay()||7)+1);
+    const sun=new Date(mon);sun.setDate(mon.getDate()+6);
+    return `${mon.toLocaleDateString("en-US",{month:"short",day:"numeric"})} – ${sun.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"})}`;
+  });
+
+  const runAI=async()=>{
+    setLoading(true);setErr(null);setResult(null);
+    try{const r=await aiOptimizeV5({units,drivers,clinics:[],pto,weekLabel});
+      setResult(r);
+      // Update driver current positions based on assignments
+      if(r.assignments){
+        setDrivers(prev=>prev.map(d=>{
+          const lastA=r.assignments.filter(a=>a.driverId===d.id).pop();
+          if(!lastA)return d;
+          const unit=units.find(u=>u.id===lastA.unitId);
+          if(!unit)return d;
+          return{...d,currentLat:unit.lat,currentLng:unit.lng,currentCity:unit.currentCity||unit.homeBase,lastAssignmentId:lastA.unitId};
+        }));
+      }
+    }catch(e){setErr("AI failed: "+e.message);}
+    setLoading(false);
+  };
+
+  const manualUpdateLocation=(driverId,lat,lng,city)=>{
+    setDrivers(prev=>prev.map(d=>d.id===driverId?{...d,currentLat:lat,currentLng:lng,currentCity:city}:d));
+  };
+
+  const unitRankings=selUnit?rankDriversForUnit(drivers,selUnit,pto,0):[];
+
+  return(
+    <div className="space-y-4">
+      {deployModal&&<Modal title={`Deployment — ${deployModal.name}`} onClose={()=>setDeployModal(null)} wide={true}>
+        <DeploymentScheduler driver={deployModal} units={units}
+          onUpdate={updated=>{setDrivers(prev=>prev.map(d=>d.id===updated.id?updated:d));setDeployModal(null);}}
+          onClose={()=>setDeployModal(null)}/>
+      </Modal>}
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h2 className="text-base font-bold text-slate-100" style={{fontFamily:"Syne,sans-serif"}}>Driver → Unit Matcher</h2>
+          <div className="text-xs text-slate-500 mt-0.5">Carry-forward positioning · Drive &lt;{DRIVE_THRESHOLD_MI}mi · Fly ≥{DRIVE_THRESHOLD_MI}mi</div>
+        </div>
+        <div className="flex items-center gap-2">
+          <input value={weekLabel} onChange={e=>setWeekLabel(e.target.value)} className="bg-slate-700 border border-slate-600 rounded-lg px-3 py-1.5 text-xs text-slate-300 w-52" placeholder="Week label"/>
+          {loading&&<div className="flex items-center gap-1.5 text-xs text-slate-400"><div className="w-3.5 h-3.5 border-2 border-violet-500 border-t-transparent rounded-full animate-spin"/>AI analyzing…</div>}
+          <button onClick={runAI} disabled={loading} className="px-4 py-1.5 rounded-lg text-sm bg-violet-700 hover:bg-violet-600 disabled:opacity-50 text-white">✦ AI Match All Units</button>
+        </div>
+      </div>
+
+      {err&&<div className="bg-red-900/20 border border-red-700 rounded-xl px-4 py-2 text-sm text-red-300">{err}</div>}
+
+      {result&&(
+        <div className="space-y-3">
+          <div className="grid grid-cols-3 gap-3">
+            {[
+              {label:"Units Assigned",value:`${result.assignments?.length||0}/${units.length}`,color:"text-emerald-400"},
+              {label:"Total Travel Miles",value:`${(result.totalTravelMiles||0).toLocaleString()}mi`,color:"text-violet-400"},
+              {label:"Est. Travel Cost",value:`$${(result.totalEstCost||0).toLocaleString()}`,color:"text-amber-400"},
+            ].map(s=>(
+              <div key={s.label} className="bg-slate-800/60 border border-slate-700 rounded-xl p-3 text-center">
+                <div className={`text-xl font-bold font-mono ${s.color}`}>{s.value}</div>
+                <div className="text-xs text-slate-500 mt-0.5">{s.label}</div>
+              </div>
+            ))}
+          </div>
+          <div className="bg-violet-900/10 border border-violet-700/40 rounded-xl px-4 py-3">
+            <div className="text-xs font-semibold text-violet-300 mb-1">✦ AI Summary</div>
+            <p className="text-xs text-slate-300">{result.summary}</p>
+            {result.warnings?.map((w,i)=><div key={i} className="text-xs text-amber-300 mt-1 flex gap-1"><span>⚠</span><span>{w}</span></div>)}
+            {result.unassignedUnits?.length>0&&<div className="text-xs text-red-300 mt-1">⚠ Unassigned: {result.unassignedUnits.join(", ")}</div>}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {result.assignments?.map(a=>{
+              const unit=units.find(u=>u.id===a.unitId);
+              const driver=drivers.find(d=>d.id===a.driverId);
+              if(!unit||!driver)return null;
+              const ui=units.findIndex(u=>u.id===a.unitId);
+              const col=UNIT_COLORS[ui%UNIT_COLORS.length];
+              return(
+                <div key={a.unitId} className="bg-slate-800/60 border border-slate-700 rounded-xl p-3">
+                  <div className="flex items-start justify-between mb-2">
+                    <div className="flex items-center gap-2">
+                      <div style={{width:10,height:10,borderRadius:3,background:col}}/>
+                      <span className="font-semibold text-slate-200 text-sm">{unit.name}</span>
+                      <span className="text-xs text-slate-500">{unit.currentCity||unit.homeBase}</span>
+                    </div>
+                    <div className={`text-xs px-2 py-0.5 rounded-full border font-mono ${a.travelMode==="fly"?"bg-sky-900/60 text-sky-300 border-sky-700":"bg-emerald-900/60 text-emerald-300 border-emerald-700"}`}>
+                      {a.travelMode==="fly"?"✈ Fly":"🚗 Drive"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 mb-2">
+                    <div style={{width:8,height:8,borderRadius:"50%",background:driver.color}}/>
+                    <span className="text-sm text-slate-300">{driver.name}</span>
+                    {driver.role==="senior"&&<span className="text-xs text-yellow-400">★</span>}
+                    <span className="text-xs text-slate-500">from {driver.currentCity||driver.homeCity||"?"}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="bg-slate-700/40 rounded px-2 py-1 text-center"><div className="font-mono font-bold text-slate-200">{(a.travelMiles||0).toLocaleString()}</div><div className="text-slate-500">miles</div></div>
+                    <div className="bg-slate-700/40 rounded px-2 py-1 text-center"><div className="font-mono font-bold text-slate-200">{a.estimatedTravelHours||"—"}h</div><div className="text-slate-500">travel</div></div>
+                    <div className="bg-slate-700/40 rounded px-2 py-1 text-center"><div className="font-mono font-bold text-amber-300">${(a.estimatedCost||0).toLocaleString()}</div><div className="text-slate-500">est. cost</div></div>
+                  </div>
+                  {a.notes&&<div className="text-xs text-slate-500 mt-2 italic">{a.notes}</div>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Manual unit picker — ranked driver list */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-2">
+        <div>
+          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Select a Unit to See Driver Rankings</div>
+          <div className="grid grid-cols-2 gap-2">
+            {units.map((u,ui)=>{
+              const col=UNIT_COLORS[ui%UNIT_COLORS.length];
+              const assignedDriver=result?.assignments?.find(a=>a.unitId===u.id);
+              const drv=assignedDriver?drivers.find(d=>d.id===assignedDriver.driverId):null;
+              return(
+                <button key={u.id} onClick={()=>setSelUnit(selUnit?.id===u.id?null:u)}
+                  className={`text-left rounded-xl p-3 border transition-all ${selUnit?.id===u.id?"border-violet-500 bg-violet-900/20":"border-slate-700 bg-slate-800/40 hover:border-slate-500"}`}>
+                  <div className="flex items-center gap-2 mb-1">
+                    <div style={{width:8,height:8,borderRadius:2,background:col}}/>
+                    <span className="text-xs font-semibold text-slate-200">{u.name}</span>
+                  </div>
+                  <div className="text-xs text-slate-500">{u.currentCity||u.homeBase}</div>
+                  <div className="text-xs text-slate-600">{u.type}</div>
+                  {drv&&<div className="text-xs text-emerald-400 mt-1 flex items-center gap-1"><span>✓</span>{drv.name}</div>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {selUnit&&(
+          <div>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+              Ranked Drivers → {selUnit.name} ({selUnit.currentCity||selUnit.homeBase})
+            </div>
+            <div className="space-y-2">
+              {unitRankings.slice(0,8).map(({driver:d,miles,mode,travelHrs,cost,drivingLeftAfter,score,reason},i)=>{
+                const eligible=score!==Infinity;
+                return(
+                  <div key={d.id} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 border ${eligible?"bg-slate-800/40 border-slate-700":"bg-slate-800/20 border-slate-700/30 opacity-50"}`}>
+                    <div className="text-xs font-bold font-mono w-5 text-slate-500">#{i+1}</div>
+                    <div style={{width:8,height:8,borderRadius:"50%",background:d.color,flexShrink:0}}/>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm text-slate-200 font-medium">{d.name}</span>
+                        {d.role==="senior"&&<span className="text-xs text-yellow-400">★</span>}
+                        {eligible&&<span className={`text-xs px-1.5 py-0.5 rounded font-mono ${mode==="fly"?"bg-sky-900/60 text-sky-300":"bg-emerald-900/60 text-emerald-300"}`}>{mode==="fly"?"✈":"🚗"}</span>}
+                      </div>
+                      <div className="text-xs text-slate-500">📍 {d.currentCity||d.homeCity||"?"}</div>
+                      {!eligible&&<div className="text-xs text-red-400">{reason}</div>}
+                    </div>
+                    {eligible&&(
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-mono font-bold text-slate-200">{miles.toLocaleString()}mi</div>
+                        <div className="text-xs text-slate-500">{travelHrs}h · ${cost}</div>
+                        <div className="text-xs text-slate-600">{fh(drivingLeftAfter)} HOS left</div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Driver position table */}
+      <div>
+        <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Current Driver Positions</div>
+        <div className="bg-slate-800/60 border border-slate-700 rounded-xl overflow-hidden">
+          <table className="w-full text-xs">
+            <thead><tr className="border-b border-slate-700 bg-slate-700/30">
+              <th className="text-left px-3 py-2 text-slate-400">Driver</th>
+              <th className="text-left px-3 py-2 text-slate-400">Current Location</th>
+              <th className="text-center px-3 py-2 text-slate-400">HOS</th>
+              <th className="text-center px-3 py-2 text-slate-400">Last Unit</th>
+              <th className="text-center px-3 py-2 text-slate-400">Deployment</th><th className="text-center px-3 py-2 text-slate-400">Move To</th>
+            </tr></thead>
+            <tbody>
+              {drivers.map(d=>{
+                const h=hos(d);
+                const lastUnit=d.lastAssignmentId?units.find(u=>u.id===d.lastAssignmentId):null;
+                return(
+                  <tr key={d.id} className="border-b border-slate-700/30 hover:bg-slate-700/10">
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <div style={{width:7,height:7,borderRadius:2,background:d.color}}/>
+                        <span className="text-slate-200 font-medium">{d.name}</span>
+                        {d.role==="senior"&&<Badge color="gold">Sr</Badge>}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-slate-300">📍 {d.currentCity||d.homeCity||"Not set"}</td>
+                    <td className="px-3 py-2 text-center"><Badge color={!h.ok?"red":h.warn?"yellow":"green"}>{!h.ok?"LIMIT":h.warn?"WARN":`${fh(h.drivingLeft)}`}</Badge></td>
+                    <td className="px-3 py-2 text-center text-slate-500">{lastUnit?.name||"—"}</td>
+                    <td className="px-3 py-2 text-center">
+                      <div className="flex items-center gap-1">
+                      <button onClick={()=>setDeployModal(d)} className="px-2 py-1 rounded text-xs bg-violet-700 hover:bg-violet-600 text-white whitespace-nowrap">📋 Deploy</button>
+                      <select onChange={e=>{
+                        const u=units.find(x=>x.id===e.target.value);
+                        if(u)manualUpdateLocation(d.id,u.lat,u.lng,u.currentCity||u.homeBase);
+                      }} defaultValue="" className="bg-slate-700 border border-slate-600 rounded px-2 py-0.5 text-xs text-slate-300">
+                        <option value="">Move to…</option>
+                        {units.map(u=><option key={u.id} value={u.id}>{u.name} — {u.currentCity||u.homeBase}</option>)}
+                      </select></div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// APP ROOT
+// ═══════════════════════════════════════════════════════════════════════════════
+const VIEWS=[
+  {id:"dashboard",label:"Dashboard",icon:"◈"},
+  {id:"map",label:"Map & Routes",icon:"⊕"},
+  {id:"schedule",label:"Schedule",icon:"▦"},
+  {id:"timecards",label:"Time Cards",icon:"⏱"},
+  {id:"pto",label:"PTO / Leave",icon:"📅"},
+  {id:"floaters",label:"Floaters",icon:"★"},
+  {id:"matcher",label:"Unit Matcher",icon:"🎯"},
+  {id:"drivers",label:"Drivers",icon:"👤"},
+];
+
+function App(){
+  const saved=loadState();
+  const [view,setView]=useState("dashboard");
+  const [units,setUnits]=useState(saved?.units||DEFAULT_UNITS);
+  const [clinics,setClinics]=useState(saved?.clinics||DEFAULT_CLINICS);
+  const [drivers,setDrivers]=useState(()=>{
+    if(saved?.drivers&&saved.drivers.length>0)return saved.drivers;
+    return DEFAULT_DRIVERS;
+  });
+  const [assignments,setAssignments]=useState(saved?.assignments||[]);
+  const [pto,setPTO]=useState(saved?.pto||{});
+  const [lastSaved,setLastSaved]=useState(null);
+  const [showScreenshot,setShowScreenshot]=useState(false);
+
+  // Auto-save to localStorage on any state change
+  useEffect(()=>{
+    const state={units,clinics,drivers,assignments,pto};
+    saveState(state);
+    setLastSaved(new Date().toLocaleTimeString("en-US",{hour:"2-digit",minute:"2-digit"}));
+  },[units,clinics,drivers,assignments,pto]);
+
+  const handleExport=()=>exportJSON({units,clinics,drivers,assignments,pto});
+  const handleImport=file=>importJSON(file,data=>{
+    if(data.drivers)setDrivers(data.drivers);
+    if(data.units)setUnits(data.units);
+    if(data.clinics)setClinics(data.clinics);
+    if(data.assignments)setAssignments(data.assignments);
+    if(data.pto)setPTO(data.pto);
+    alert("Data imported successfully.");
+  });
+
+  useEffect(()=>{
+    if(!NOTIF_OK)return;
+    const t=setInterval(()=>{try{if(window.Notification.permission==="granted")tryPush(drivers);}catch(e){}},60000);
+    return()=>clearInterval(t);
+  },[drivers]);
+
+  return(
+    <div className="min-h-screen bg-slate-900 text-slate-100" style={{fontFamily:"'DM Mono','Courier New',monospace"}}>
+      <style>{`${LCSS}@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Syne:wght@700;800&display=swap');*{box-sizing:border-box;}body{margin:0;}::-webkit-scrollbar{width:5px;}::-webkit-scrollbar-track{background:#0f172a;}::-webkit-scrollbar-thumb{background:#334155;border-radius:3px;}select option{background:#1e293b;color:#e2e8f0;}input[type=time]::-webkit-calendar-picker-indicator{filter:invert(.5);}`}</style>
+
+      {showScreenshot&&<ScreenshotView drivers={drivers} units={units} clinics={clinics} assignments={assignments} pto={pto} onClose={()=>setShowScreenshot(false)}/>}
+
+      <header className="border-b border-slate-700/80 bg-slate-900/95 backdrop-blur sticky top-0 z-[2000]">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0" style={{background:"linear-gradient(135deg,#7c3aed,#0891b2)"}}>M</div>
+            <div>
+              <div className="font-bold text-slate-100 text-sm leading-tight" style={{fontFamily:"Syne,sans-serif",letterSpacing:"-0.02em"}}>MedFleet Commander <span className="text-violet-400 font-normal">v7</span></div>
+              <div className="text-xs text-slate-500 leading-tight">{drivers.filter(d=>d.role==="regular").length} Drivers · {drivers.filter(d=>d.role==="senior").length} Floaters · {units.length} Units · National Fleet</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={()=>setShowScreenshot(true)} className="px-3 py-1.5 rounded-lg text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 border border-slate-600">📋 Schedule View</button>
+            <DataToolbar onExport={handleExport} onImport={handleImport} lastSaved={lastSaved}/>
+            <NotifBell drivers={drivers}/>
+          </div>
+        </div>
+      </header>
+
+      <nav className="border-b border-slate-700/50 bg-slate-800/40 sticky top-[57px] z-[1999]">
+        <div className="max-w-7xl mx-auto px-4 flex gap-0 overflow-x-auto">
+          {VIEWS.map(v=>(
+            <button key={v.id} onClick={()=>setView(v.id)}
+              className={`px-3 py-2.5 text-xs font-medium flex items-center gap-1.5 border-b-2 transition-all whitespace-nowrap ${view===v.id?"border-violet-500 text-violet-300":"border-transparent text-slate-500 hover:text-slate-300"}`}>
+              <span className="text-sm leading-none">{v.icon}</span>{v.label}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <main className="max-w-7xl mx-auto px-4 py-6">
+        {view==="dashboard"&&<Dashboard units={units} clinics={clinics} drivers={drivers} assignments={assignments} pto={pto}/>}
+        {view==="map"&&<MapView units={units} clinics={clinics} drivers={drivers} assignments={assignments} setAssignments={setAssignments} pto={pto}/>}
+        {view==="schedule"&&<ScheduleView drivers={drivers} units={units} clinics={clinics} assignments={assignments} pto={pto}/>}
+        {view==="timecards"&&<TimeCardView drivers={drivers} setDrivers={setDrivers}/>}
+        {view==="pto"&&<PTOView drivers={drivers} pto={pto} setPTO={setPTO}/>}
+        {view==="floaters"&&<FloaterView drivers={drivers} setDrivers={setDrivers} units={units}/>}
+        {view==="matcher"&&<MatcherView units={units} drivers={drivers} assignments={assignments} setDrivers={setDrivers} pto={pto}/>}
+        {view==="drivers"&&<DriversView drivers={drivers} setDrivers={setDrivers}/>}
+      </main>
+    </div>
+  );
+}
+
+
+    // App defined above — will be mounted by loader below
+  </script>
+
+  <script>
+    // ── Loader: dynamically load Babel then transform + mount ─────────────────
+    (function() {
+      var loadingEl = document.getElementById('loading');
+      var errorEl   = document.getElementById('load-error');
+
+      function showError(msg) {
+        if (loadingEl) loadingEl.style.display = 'none';
+        if (errorEl)   { errorEl.style.display = 'flex'; errorEl.querySelector('#err-msg').textContent = msg; }
+        console.error('MedFleet load error:', msg);
+      }
+
+      function mount() {
+        try {
+          var sourceEl = document.getElementById('app-source');
+          var jsx = sourceEl.textContent;
+
+          // Transform JSX with Babel
+          var transformed = Babel.transform(jsx, { presets: ['react'] }).code;
+
+          // Eval in a function scope with React globals
+          var fn = new Function(
+            'React','ReactDOM','useState','useEffect','useRef','useCallback',
+            transformed + '
+ return App;'
+          );
+          var App = fn(
+            React, ReactDOM,
+            React.useState, React.useEffect, React.useRef, React.useCallback
+          );
+
+          if (loadingEl) loadingEl.style.display = 'none';
+          ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+        } catch(e) {
+          showError(e.message || String(e));
+        }
+      }
+
+      function loadScript(src, onload, onerror) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.onload = onload;
+        s.onerror = onerror;
+        document.head.appendChild(s);
+      }
+
+      // Load Babel from jsDelivr (most reliable CDN for GitHub Pages)
+      // Try primary, fall back to secondary if it fails
+      function loadBabel() {
+        loadScript(
+          'https://cdn.jsdelivr.net/npm/@babel/standalone@7.23.5/babel.min.js',
+          function() {
+            // Babel loaded — now wait for React + ReactDOM
+            waitForReact(30);
+          },
+          function() {
+            // jsDelivr failed, try cdnjs
+            loadScript(
+              'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js',
+              function() { waitForReact(30); },
+              function() { showError('Could not load required scripts. Please check your internet connection.'); }
+            );
+          }
+        );
+      }
+
+      function waitForReact(attempts) {
+        if (attempts <= 0) { showError('React failed to initialize.'); return; }
+        if (typeof React !== 'undefined' && typeof ReactDOM !== 'undefined' && typeof Babel !== 'undefined') {
+          mount();
+        } else {
+          setTimeout(function() { waitForReact(attempts - 1); }, 200);
+        }
+      }
+
+      // Start loading chain
+      loadBabel();
+    })();
+  </script>
+</body>
+</html>
